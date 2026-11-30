@@ -241,7 +241,7 @@ BEGIN
   -- 11. the masters moved to public (transport_04) are just as closed
   FOREACH msg IN ARRAY ARRAY['tr_settings','tr_route','tr_stage','tr_stop','tr_vendor','tr_vehicle',
                              'tr_vehicle_document','tr_vehicle_gps_device','tr_vehicle_service','tr_gps_device',
-                             'tr_staff','tr_staff_document'] LOOP
+                             'tr_staff','tr_staff_document','tr_notification_template'] LOOP
     IF to_regclass(format('public.%I', msg)) IS NULL THEN bad := bad || ('not moved to public: ' || msg); CONTINUE; END IF;
     IF to_regclass(format('transport20262027.%I', msg)) IS NOT NULL THEN bad := bad || ('still in transport20262027: ' || msg); END IF;
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = format('public.%I', msg)::regclass) THEN bad := bad || ('no RLS: ' || msg); END IF;
@@ -251,6 +251,13 @@ BEGIN
     END IF;
     n := n + 1;
   END LOOP;
+  -- the year's send log keeps its key to the templates, now in public (transport_30)
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint k
+                  WHERE k.conrelid = 'transport20262027.tr_notification_log'::regclass AND k.contype = 'f'
+                    AND k.confrelid = 'public.tr_notification_template'::regclass) THEN
+    bad := bad || ('the send log does not point at public.tr_notification_template')::text;
+  END IF;
+  n := n + 1;
 
   -- 12. one schema per academic year
   IF transport_core.year_schema('2026-2027') IS DISTINCT FROM 'transport20262027'
@@ -285,6 +292,13 @@ BEGIN
     IF has_schema_privilege('anon', 'transport20252026', 'USAGE') THEN bad := bad || ('anon can use the new year schema')::text; END IF;
     -- GPS devices are a master (transport_10): a new year gets no copy
     IF to_regclass('transport20252026.tr_gps_device') IS NOT NULL THEN bad := bad || ('the new year got its own GPS device table')::text; END IF;
+    -- and so are the notification templates (transport_30); the new year's log points at public
+    IF to_regclass('transport20252026.tr_notification_template') IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM pg_constraint k
+                       WHERE k.conrelid = 'transport20252026.tr_notification_log'::regclass AND k.contype = 'f'
+                         AND k.confrelid = 'public.tr_notification_template'::regclass) THEN
+      bad := bad || ('the new year got its own notification templates, or its log does not point at public')::text;
+    END IF;
     -- no fee snapshot on the enrolment (transport_15), in any year, old or new
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema ~ '^transport\d{8}$' AND table_name IN ('tr_student_enrollment', 'v_fee_demand')
@@ -310,7 +324,7 @@ BEGIN
       bad := bad || ('ids do not carry on into the new year')::text;
     END IF;
   END;
-  n := n + 13;
+  n := n + 14;
 
   -- 13. GPS devices (a master in public since transport_10), the vehicle's
   --     device, driving licence, photo and attachments (transport_06 .. 08)
@@ -1995,6 +2009,229 @@ BEGIN
     -- the nightly run makes tomorrow's trips without failing
     PERFORM transport_core.generate_next_day_trips();
     n := n + 25;
+  END;
+
+  -- 27. Notification Templates (tr_* 'notification_template', transport_30,
+  --     31): a master in public, one text per alert, channel and language,
+  --     using only the {fields} its alert fills; an SMS that is on needs its
+  --     DLT template ID
+  DECLARE nt bigint; nt2 bigint; q text := $q$SELECT public.tr_save(%L,'notification_template',%L)$q$;
+  BEGIN
+    nt := public.tr_save(tk_a, 'notification_template', jsonb_build_object('event_code', 'eta_alert', 'channel', 'sms', 'language_code', 'EN',
+            'dlt_template_id', '1207 1612 3456 7890 123', 'body', '  Dear Parent, bus {vehicle_code} will reach {stop_name} in about {eta_min} min.  '));
+    IF (SELECT event_code || '/' || channel || '/' || language_code || '/' || dlt_template_id || '/' || left(body, 11) || '/' || is_active || '/' || (created_by = u)
+          FROM public.tr_notification_template WHERE template_id = nt)
+       IS DISTINCT FROM 'ETA_ALERT/SMS/en/1207161234567890123/Dear Parent/true/true' THEN
+      bad := bad || ('template not saved as typed')::text;
+    END IF;
+    -- one text per alert, channel and language
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'ETA_ALERT', 'channel', 'SMS', 'language_code', 'en',
+             'dlt_template_id', '1207161234567890999', 'body', 'Bus {vehicle_code}.')), 'already has a text for that channel and language');
+    -- another language is another text, and a push needs no DLT ID
+    nt2 := public.tr_save(tk_a, 'notification_template', jsonb_build_object('event_code', 'ETA_ALERT', 'channel', 'PUSH', 'language_code', 'ta',
+             'body', 'Bus {vehicle_code} {eta_min}'));
+    -- only the alert's own fields, written whole
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'ETA_ALERT', 'channel', 'PUSH', 'language_code', 'en',
+             'body', 'Dear Parent, {student_name} is on bus {vehicle_code}.')), 'uses {student_name}, which this alert cannot fill');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'ETA_ALERT', 'channel', 'PUSH', 'language_code', 'en',
+             'body', 'Bus {vehicle_code will come')), 'is not closed');
+    -- an SMS that is on needs its DLT ID; switched off it can wait for one
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'BOARDED', 'channel', 'SMS', 'language_code', 'en',
+             'body', '{student_name} boarded {vehicle_code}.')), 'Enter the DLT template ID');
+    PERFORM public.tr_save(tk_a, 'notification_template', jsonb_build_object('event_code', 'BOARDED', 'channel', 'SMS', 'language_code', 'en',
+              'is_active', false, 'body', '{student_name} boarded {vehicle_code}.'));
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('template_id', nt, 'dlt_template_id', 'DLT-12')), 'digits only');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('template_id', nt, 'dlt_template_id', '')), 'Enter the DLT template ID');
+    -- the alerts added by transport_31, an unknown alert, channel and language, a long text
+    PERFORM public.tr_save(tk_a, 'notification_template', jsonb_build_object('event_code', 'VEHICLE_CHANGED', 'channel', 'WHATSAPP', 'language_code', 'en',
+              'body', 'Bus {vehicle_code} runs instead of {old_vehicle} on {trip_date}.'));
+    PERFORM public.tr_save(tk_a, 'notification_template', jsonb_build_object('event_code', 'NOT_BOARDED', 'channel', 'PUSH', 'language_code', 'en',
+              'body', '{student_name} did not board bus {vehicle_code} at {stop_name}.'));
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'BUS_PARTY', 'channel', 'PUSH', 'language_code', 'en', 'body', 'x')), 'Choose the alert');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'DELAY', 'channel', 'FAX', 'language_code', 'en', 'body', 'x')), 'Choose the channel');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'DELAY', 'channel', 'PUSH', 'language_code', 'english', 'body', 'x')), 'Choose the language');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('event_code', 'DELAY', 'channel', 'PUSH', 'language_code', 'en', 'body', repeat('x', 1001))), 'too long');
+    -- a change says who made it
+    PERFORM public.tr_save(tk_a, 'notification_template', jsonb_build_object('template_id', nt, 'body', 'Bus {vehicle_no} reaches {stop_name} in {eta_min} min.'));
+    IF (SELECT updated_by FROM public.tr_notification_template WHERE template_id = nt) IS DISTINCT FROM u THEN
+      bad := bad || ('template updated_by missing')::text;
+    END IF;
+    -- listed for the school, the same whatever the session year
+    j := public.tr_list(tk_a, 'notification_template');
+    IF NOT j @> jsonb_build_array(jsonb_build_object('template_id', nt), jsonb_build_object('template_id', nt2)) THEN
+      bad := bad || ('templates not listed')::text;
+    END IF;
+    IF NOT public.tr_list(tk_old, 'notification_template') @> jsonb_build_array(jsonb_build_object('template_id', nt)) THEN
+      bad := bad || ('templates not shared by every year')::text;
+    END IF;
+    -- the Admin's menu: another role needs it granted
+    bad := bad || pg_temp.fails(format($q$SELECT public.tr_list(%L,'notification_template')$q$, tk_ac), 'no access to Notification Templates');
+    -- (two steps: in one expression the EXISTS can run before the delete)
+    msg := public.tr_delete(tk_a, 'notification_template', nt2);
+    IF msg IS DISTINCT FROM 'DELETED' OR EXISTS (SELECT 1 FROM public.tr_notification_template WHERE template_id = nt2) THEN
+      bad := bad || ('template not deleted')::text;
+    END IF;
+    n := n + 17;
+  END;
+
+  -- 28. Day-wise Exceptions (tr_trip_exceptions, tr_trip_exception_save,
+  --     tr_trip_exception_delete): a student who will not travel on a day, as
+  --     the parents told the school; the day's trips show it (ABSENT or
+  --     PARENT_PICKUP, not marked) and follow every change, but keep a place
+  --     someone marked. A pickup and a drop, a student both ways and one
+  --     pickup only.
+  DECLARE d date; d2 date; rx bigint; gx bigint; px bigint; vx bigint; dx bigint; xp bigint; xd bigint; k integer;
+    s1 bigint; s2 bigint; e1 bigint; e2 bigint; tp bigint; td bigint; x1 bigint; x2 bigint; up timestamptz;
+    q text := $q$SELECT public.tr_trip_exception_save(%L,%L)$q$;
+    qd text := $q$SELECT public.tr_trip_exception_delete(%L,%L,%s)$q$;
+  BEGIN
+    -- a school day (Monday to Saturday) after today, and the same day a week on, in the session year
+    SELECT g::date INTO d FROM generate_series(transport_core._today() + 1, transport_core._today() + 8, interval '1 day') g
+     WHERE extract(isodow FROM g) BETWEEN 1 AND 6 ORDER BY g LIMIT 1;
+    d2 := d + 7;
+    IF NOT EXISTS (SELECT 1 FROM public.institutionyear WHERE iyr_id = iyr_now AND d2 BETWEEN iyrstadate AND iyrenddate) THEN
+      RAISE EXCEPTION 'TESTS_FAILED: section 28 needs % in the session year', d2;
+    END IF;
+    rx := public.tr_save(tk_a, 'route', '{"route_code":"zt-ex","route_name":"Exception Line"}');
+    gx := public.tr_save(tk_a, 'stage', jsonb_build_object('route_id', rx, 'stage_no', 1, 'stage_name', 'Near'));
+    px := public.tr_save(tk_a, 'stop', jsonb_build_object('route_id', rx, 'stage_id', gx, 'stop_seq', 1, 'stop_name', 'Exception Corner',
+                                                          'latitude', 13.07, 'longitude', 80.26));
+    vx := public.tr_save(tk_a, 'vehicle', jsonb_build_object('fuel_type', 'DIESEL', 'vehicle_code', 'zt-ex-bus', 'registration_no', 'zt01ex0040',
+                                                             'vehicle_type', 'BUS', 'seating_capacity', 40, 'ownership_type', 'OWNED'));
+    dx := public.tr_save(tk_a, 'staff', '{"staff_code":"zt-ex-d1","staff_type":"DRIVER","full_name":"Exception Driver","mobile":"9876511201"}');
+    xp := public.tr_save(tk_a, 'schedule', jsonb_build_object('schedule_code', 'zt-ex-p', 'schedule_name', 'Exception Pickup', 'route_id', rx, 'direction', 'PICKUP',
+            'vehicle_id', vx, 'planned_start', '07:00', 'planned_end', '07:30', 'run_days', '[1,2,3,4,5,6]'::jsonb, 'effective_from', '2026-06-01',
+            'stops', jsonb_build_array(jsonb_build_object('stop_id', px, 'planned_time', '07:10'))));
+    xd := public.tr_save(tk_a, 'schedule', jsonb_build_object('schedule_code', 'zt-ex-d', 'schedule_name', 'Exception Drop', 'route_id', rx, 'direction', 'DROP',
+            'vehicle_id', vx, 'planned_start', '15:30', 'planned_end', '16:00', 'run_days', '[1,2,3,4,5,6]'::jsonb, 'effective_from', '2026-06-01',
+            'stops', jsonb_build_array(jsonb_build_object('stop_id', px, 'planned_time', '15:40'))));
+    PERFORM public.tr_save(tk_a, 'duty', jsonb_build_object('schedule_id', xp, 'staff_id', dx, 'duty_role', 'DRIVER', 'effective_from', '2026-06-01'));
+    PERFORM public.tr_save(tk_a, 'duty', jsonb_build_object('schedule_id', xd, 'staff_id', dx, 'duty_role', 'DRIVER', 'effective_from', '2026-06-01'));
+    EXECUTE format('SELECT min(stu_id), max(stu_id) FROM (SELECT s.stu_id FROM %I.students s WHERE s.ins_id = 1 AND s.activestatus = 1
+                      AND NOT EXISTS (SELECT 1 FROM transport20262027.tr_student_enrollment e WHERE e.student_id = s.stu_id AND e.status = ''ACTIVE'')
+                     ORDER BY s.stu_id LIMIT 2) q', app_sch) INTO s1, s2;
+    IF s1 IS NULL OR s1 = s2 THEN RAISE EXCEPTION 'TESTS_FAILED: section 28 needs two students with no transport in %', app_sch; END IF;
+    PERFORM public.tr_save(tk_a, 'enrollment', jsonb_build_object('route_id', rx, 'rows', jsonb_build_array(
+              jsonb_build_object('student_id', s1, 'service_type', 'BOTH', 'pickup_stop_id', px, 'drop_stop_id', px, 'start_date', '2026-06-01'),
+              jsonb_build_object('student_id', s2, 'service_type', 'PICKUP', 'pickup_stop_id', px, 'start_date', '2026-06-01'))));
+    SELECT enrollment_id INTO e1 FROM transport20262027.tr_student_enrollment WHERE route_id = rx AND student_id = s1 AND status = 'ACTIVE';
+    SELECT enrollment_id INTO e2 FROM transport20262027.tr_student_enrollment WHERE route_id = rx AND student_id = s2 AND status = 'ACTIVE';
+    PERFORM public.tr_trips_make(tk_a, d);
+    SELECT trip_id INTO tp FROM transport20262027.tr_trip WHERE schedule_id = xp AND trip_date = d;
+    SELECT trip_id INTO td FROM transport20262027.tr_trip WHERE schedule_id = xd AND trip_date = d;
+    IF tp IS NULL OR td IS NULL OR (SELECT planned_students FROM transport20262027.tr_trip WHERE trip_id = tp) IS DISTINCT FROM 2::smallint THEN
+      RAISE EXCEPTION 'TESTS_FAILED: section 28 could not make the day''s trips with their students';
+    END IF;
+
+    -- the day's travelling students are offered; nothing saved yet
+    j := public.tr_trip_exceptions(tk_a, d);
+    IF (j->>'editable')::boolean IS NOT TRUE
+       OR NOT j->'students' @> jsonb_build_array(jsonb_build_object('enrollment_id', e1, 'service_type', 'BOTH'),
+                                                  jsonb_build_object('enrollment_id', e2, 'service_type', 'PICKUP'))
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(j->'exceptions') x WHERE (x->>'enrollment_id')::bigint IN (e1, e2)) THEN
+      bad := bad || ('The Day-wise Exceptions tab does not offer the day''s students')::text;
+    END IF;
+    -- saved: the parents take the first home, the second is absent; the trips show it, not marked
+    j := public.tr_trip_exception_save(tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+           jsonb_build_object('enrollment_id', e1, 'direction', 'drop', 'reason', 'parent_pickup', 'remarks', '  Grandfather comes  '),
+           jsonb_build_object('enrollment_id', e2, 'direction', 'BOTH', 'reason', 'ABSENT'))));
+    IF j IS DISTINCT FROM '{"saved": 2, "riders": 2}'::jsonb
+       OR (SELECT status || ':' || COALESCE(mark_method, '-') FROM transport20262027.tr_trip_student WHERE trip_id = td AND enrollment_id = e1)
+          IS DISTINCT FROM 'PARENT_PICKUP:-'
+       OR (SELECT status FROM transport20262027.tr_trip_student WHERE trip_id = tp AND enrollment_id = e1) IS DISTINCT FROM 'EXPECTED'
+       OR (SELECT status FROM transport20262027.tr_trip_student WHERE trip_id = tp AND enrollment_id = e2) IS DISTINCT FROM 'ABSENT' THEN
+      bad := bad || format('the exceptions did not change the day''s trips: %s', j);
+    END IF;
+    IF (SELECT planned_students FROM transport20262027.tr_trip WHERE trip_id = tp) IS DISTINCT FROM 1::smallint
+       OR (SELECT planned_students FROM transport20262027.tr_trip WHERE trip_id = td) IS DISTINCT FROM 0::smallint
+       OR (SELECT expected_students FROM transport20262027.tr_trip_stop WHERE trip_id = td) IS NOT NULL
+       OR (SELECT remarks || ':' || direction || ':' || reason || ':' || (created_by = u) FROM transport20262027.tr_student_trip_exception
+            WHERE enrollment_id = e1 AND exception_date = d) IS DISTINCT FROM 'Grandfather comes:DROP:PARENT_PICKUP:true' THEN
+      bad := bad || ('the trips'' expected students were not counted again, or the exception was not saved as typed')::text;
+    END IF;
+    -- listed with the trip it changed
+    j := public.tr_trip_exceptions(tk_a, d);
+    SELECT (x->>'exception_id')::bigint INTO x1 FROM jsonb_array_elements(j->'exceptions') x WHERE (x->>'enrollment_id')::bigint = e1;
+    SELECT (x->>'exception_id')::bigint INTO x2 FROM jsonb_array_elements(j->'exceptions') x WHERE (x->>'enrollment_id')::bigint = e2;
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(j->'exceptions') x
+                    WHERE (x->>'exception_id')::bigint = x1 AND x->>'stuname' IS NOT NULL AND x->>'route_code' = 'ZT-EX'
+                      AND jsonb_array_length(x->'trips') = 1 AND (x->'trips'->0->>'trip_id')::bigint = td
+                      AND x->'trips'->0->>'status' = 'PARENT_PICKUP') THEN
+      bad := bad || format('the exception is not listed with the trip it changed: %s', j->'exceptions');
+    END IF;
+    -- one per student, day and way (Both is either way); a one-way student only that way
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'ABSENT')))), 'already has an exception');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'DROP', 'reason', 'ABSENT')))), 'already has an exception');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d2, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e2, 'direction', 'DROP', 'reason', 'ABSENT')))), 'travels pickup only');
+    -- the reason, the way, Other's remarks
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d2, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'SICK')))), 'Choose the reason');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d2, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'UP', 'reason', 'ABSENT')))), 'Choose the way');
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d2, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'OTHER', 'remarks', ' ')))), 'Give the remarks');
+    -- changed to both ways absent (its student stays whatever is sent); an old copy is refused
+    SELECT updated_at INTO up FROM transport20262027.tr_student_trip_exception WHERE exception_id = x1;
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+             jsonb_build_object('exception_id', x1, 'updated_at', up - interval '1 second', 'direction', 'BOTH', 'reason', 'ABSENT')))),
+             'changed by someone else');
+    j := public.tr_trip_exception_save(tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+           jsonb_build_object('exception_id', x1, 'updated_at', up, 'enrollment_id', e2, 'direction', 'BOTH', 'reason', 'ABSENT'))));
+    IF (j->>'riders')::int IS DISTINCT FROM 2
+       OR (SELECT string_agg(t.direction || ':' || ts.status, ',' ORDER BY t.direction) FROM transport20262027.tr_trip_student ts
+             JOIN transport20262027.tr_trip t ON t.trip_id = ts.trip_id WHERE ts.enrollment_id = e1 AND t.trip_date = d)
+          IS DISTINCT FROM 'DROP:ABSENT,PICKUP:ABSENT'
+       OR (SELECT enrollment_id || ':' || updated_by FROM transport20262027.tr_student_trip_exception WHERE exception_id = x1)
+          IS DISTINCT FROM e1 || ':' || u THEN
+      bad := bad || format('the changed exception did not keep its student, or the trips did not follow: %s', j);
+    END IF;
+    -- Other, with its remarks: absent on the trips
+    j := public.tr_trip_exception_save(tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+           jsonb_build_object('exception_id', x2, 'direction', 'BOTH', 'reason', 'OTHER', 'remarks', 'Goes by car this week'))));
+    IF (j->>'riders')::int IS DISTINCT FROM 0
+       OR (SELECT status FROM transport20262027.tr_trip_student WHERE trip_id = tp AND enrollment_id = e2) IS DISTINCT FROM 'ABSENT' THEN
+      bad := bad || ('Other is not absent on the trips')::text;
+    END IF;
+    -- deleted: the trips expect the student again, but a place someone marked stays as marked
+    UPDATE transport20262027.tr_trip_student SET status = 'BOARDED', mark_method = 'MANUAL', marked_by = u WHERE trip_id = tp AND enrollment_id = e1;
+    k := public.tr_trip_exception_delete(tk_a, d, x1);
+    IF k IS DISTINCT FROM 1
+       OR (SELECT status FROM transport20262027.tr_trip_student WHERE trip_id = td AND enrollment_id = e1) IS DISTINCT FROM 'EXPECTED'
+       OR (SELECT status FROM transport20262027.tr_trip_student WHERE trip_id = tp AND enrollment_id = e1) IS DISTINCT FROM 'BOARDED'
+       OR EXISTS (SELECT 1 FROM transport20262027.tr_student_trip_exception WHERE exception_id = x1)
+       OR (SELECT planned_students FROM transport20262027.tr_trip WHERE trip_id = td) IS DISTINCT FROM 1::smallint THEN
+      bad := bad || format('the deleted exception did not set the trips back, or changed a marked place (%s changed)', k);
+    END IF;
+    bad := bad || pg_temp.fails(format(qd, tk_a, d, x1), 'not found');
+    -- a past day, a student who does not travel then, and the menu
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', transport_core._today() - 1, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'ABSENT')))), 'past day');
+    bad := bad || pg_temp.fails(format(qd, tk_a, transport_core._today() - 1, x2), 'past day');
+    UPDATE transport20262027.tr_student_enrollment SET end_date = d - 1 WHERE enrollment_id = e1;
+    bad := bad || pg_temp.fails(format(q, tk_a, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'ABSENT')))), 'does not travel by school transport');
+    UPDATE transport20262027.tr_student_enrollment SET end_date = NULL WHERE enrollment_id = e1;
+    bad := bad || pg_temp.fails(format($q$SELECT public.tr_trip_exceptions(%L,%L)$q$, tk_ac, d), 'no access to Daily Trips');
+    bad := bad || pg_temp.fails(format(q, tk_ac, jsonb_build_object('exception_date', d, 'exceptions', jsonb_build_array(
+             jsonb_build_object('enrollment_id', e1, 'direction', 'BOTH', 'reason', 'ABSENT')))), 'no access');
+    bad := bad || pg_temp.fails(format(qd, tk_ac, d, x2), 'no access');
+    -- before the day's trips are made: a pickup and a drop one together; the trips made later take them
+    j := public.tr_trip_exception_save(tk_a, jsonb_build_object('exception_date', d2, 'exceptions', jsonb_build_array(
+           jsonb_build_object('enrollment_id', e1, 'direction', 'PICKUP', 'reason', 'ABSENT'),
+           jsonb_build_object('enrollment_id', e1, 'direction', 'DROP', 'reason', 'PARENT_PICKUP'))));
+    IF j IS DISTINCT FROM '{"saved": 2, "riders": 0}'::jsonb THEN
+      bad := bad || format('the exceptions of a day with no trips yet were not saved: %s', j);
+    END IF;
+    PERFORM public.tr_trips_make(tk_a, d2);
+    IF (SELECT string_agg(t.direction || ':' || ts.status || ':' || COALESCE(ts.mark_method, '-'), ',' ORDER BY t.direction)
+          FROM transport20262027.tr_trip_student ts JOIN transport20262027.tr_trip t ON t.trip_id = ts.trip_id
+         WHERE ts.enrollment_id = e1 AND t.trip_date = d2) IS DISTINCT FROM 'DROP:PARENT_PICKUP:-,PICKUP:ABSENT:-' THEN
+      bad := bad || ('the trips made after the exceptions did not take them')::text;
+    END IF;
+    n := n + 23;
   END;
 
   bad := array_remove(bad, NULL);

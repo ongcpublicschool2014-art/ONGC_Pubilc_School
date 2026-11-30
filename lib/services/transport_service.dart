@@ -109,6 +109,31 @@ class TransportService {
         'p_row': {'trip_date': date, 'trip_id': tripId, 'students': students, 'staff': staff},
       });
 
+  /// Day-wise Exceptions: [date]'s exceptions (students who will not travel,
+  /// as the parents told the school), each with how that day's trips show
+  /// it, and the students who travel that day: {exception_date, today,
+  /// editable, exceptions: [{exception_id, enrollment_id, stuadmno, stuname,
+  /// stuclass, route_code, service_type, direction, reason, remarks,
+  /// updated_at, trips: [{trip_id, schedule_code, vehicle_code, direction,
+  /// trip_status, status, mark_method}]}], students: [{enrollment_id,
+  /// stuadmno, stuname, stuclass, route_id, route_code, service_type}]}.
+  static Future<Map<String, dynamic>> tripExceptions(String date) async =>
+      Map<String, dynamic>.from(await _rpc('tr_trip_exceptions', {'p_date': date}) as Map);
+
+  /// Saves [date]'s exceptions: [{enrollment_id (a new one) or exception_id
+  /// and updated_at, direction, reason, remarks}]. The day's trips follow.
+  /// Returns {saved, riders}: riders, how many trip entries changed.
+  static Future<Map<String, dynamic>> saveTripExceptions(String date, List<Map<String, dynamic>> rows) async =>
+      Map<String, dynamic>.from(await _rpc('tr_trip_exception_save', {
+        'p_row': {'exception_date': date, 'exceptions': rows},
+      }) as Map);
+
+  /// Deletes an exception of [date]; returns how many trip entries changed.
+  static Future<int> deleteTripException(String date, int id) async {
+    final res = await _rpc('tr_trip_exception_delete', {'p_date': date, 'p_exception_id': id});
+    return res is num ? res.toInt() : int.tryParse('$res') ?? 0;
+  }
+
   /// For the Stage Fee Process: the school's routes, each with its students,
   /// the stages that have a fee for the term and fee type, and the fee
   /// demands already made from them: [{route_id, route_code, route_name,

@@ -34,3 +34,6 @@ transport_26_nightly_trips.sql           always
 transport_27_trip_student_status_width.sql always
 transport_28_trip_replacement.sql        always
 transport_29_trip_riders_sync.sql        always
+transport_30_notification_template_to_public.sql always
+transport_31_notification_templates.sql  always
+transport_32_notification_templates_menu.sql once

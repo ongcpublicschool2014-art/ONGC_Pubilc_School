@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:school_admin/screens/attendance/attendance_entry_screen.dart';
@@ -241,6 +242,8 @@ void main() {
           'att_calendar_list' => [
               {'calendar_day_id': 1, 'cal_date': '2026-11-14', 'div_id': null, 'fn_working': false, 'an_working': false, 'day_type': 'HOLIDAY', 'remarks': "Children's Day"},
               {'calendar_day_id': 2, 'cal_date': '2026-11-21', 'div_id': null, 'fn_working': true, 'an_working': false, 'day_type': 'HALF_DAY', 'remarks': null},
+              // still to come (today is 24-Nov-2026)
+              {'calendar_day_id': 3, 'cal_date': '2026-12-25', 'div_id': null, 'fn_working': false, 'an_working': false, 'day_type': 'HOLIDAY', 'remarks': 'Christmas'},
             ],
           _ => 1,
         };
@@ -261,37 +264,105 @@ void main() {
       expect(find.text('Term II'), findsOneWidget);
     });
 
-    testWidgets('Add Term: picked from the Term master, its dates filled in', (t) async {
+    // user, 2026-11-26: "bring stream and term in to single"
+    testWidgets('Year & Terms: one card -- the stream, its year bar, its terms, the dates no term covers', (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc);
+      expect(t.takeException(), isNull);
+      expect(find.text('Streams & Terms'), findsOneWidget);
+      expect(find.text('Terms of CBSE'), findsNothing, reason: 'no second card');
+      final block = find.byKey(const ValueKey('stream-1'));
+      expect(find.descendant(of: block, matching: find.text('Term I')), findsOneWidget);
+      expect(find.descendant(of: block, matching: find.text('Term II')), findsOneWidget);
+      expect(find.descendant(of: block, matching: find.textContaining('2 terms')), findsOneWidget);
+      expect(find.descendant(of: block, matching: find.byKey(const ValueKey('year-bar'))), findsOneWidget);
+      expect(find.byTooltip('Term II · 01-Oct-2026 to 31-Jan-2027'), findsOneWidget);
+      expect(find.descendant(of: block, matching: find.text('Today')), findsOneWidget);
+      // today (24-Nov-2026) is in Term II
+      expect(find.descendant(of: find.byKey(const ValueKey('term-2')), matching: find.text('NOW')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('term-1')), matching: find.text('NOW')), findsNothing);
+      // the year runs to 31-May-2027, Term II ends 31-Jan-2027
+      expect(find.descendant(of: find.byKey(const ValueKey('stream-gaps-1')), matching: find.textContaining('01-Feb-2027 to 31-May-2027')),
+          findsOneWidget);
+      // a term with registers cannot be removed; one without can
+      expect(find.descendant(of: find.byKey(const ValueKey('term-1')), matching: find.byTooltip('Remove')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('term-2')), matching: find.byTooltip('Remove')), findsNothing);
+    });
+
+    // user, 2026-11-27: "term can be creatable not use academic term"
+    testWidgets('Add Term: typed, not picked; starts on the part of the year no term covers', (t) async {
       final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
-      await t.tap(find.byKey(const ValueKey('att-add-term')));
+      await t.tap(find.byKey(const ValueKey('att-add-term-1')));
       await t.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
       final save = find.byKey(const ValueKey('term-save'));
-      expect(t.widget<ElevatedButton>(save).onPressed, isNull, reason: 'nothing picked yet');
-      await t.tap(find.byKey(const ValueKey('term-pick')));
+      expect(find.byKey(const ValueKey('term-pick')), findsNothing, reason: 'no Term master picker');
+      expect(t.widget<ElevatedButton>(save).onPressed, isNull, reason: 'no name yet');
+      // Term I and II run to 31-Jan-2027; the year to 31-May-2027
+      expect(find.descendant(of: dialog, matching: find.text('01-Feb-2027')), findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.text('31-May-2027')), findsOneWidget);
+      // "term 2" is Term II, already a term of the stream
+      await t.enterText(find.byKey(const ValueKey('term-name')), 'term 2');
       await t.pumpAndSettle();
-      expect(find.text('TERM 1'), findsNothing, reason: 'already a term of this stream');
-      await t.tap(find.text('TERM II').last);
+      expect(find.text('term 2 is already a term of this stream.'), findsOneWidget);
+      expect(t.widget<ElevatedButton>(save).onPressed, isNull);
+      // the next name is offered
+      await t.tap(find.byKey(const ValueKey('term-idea-Term III')));
       await t.pumpAndSettle();
-      expect(find.text('01-Dec-2026'), findsOneWidget);
-      expect(find.text('28-Feb-2027'), findsOneWidget);
+      expect(t.widget<ElevatedButton>(save).onPressed, isNotNull);
       await t.tap(save);
       await t.pumpAndSettle();
       final row = calls.lastWhere((c) => c.$1 == 'att_term_save').$2['p_row'] as Map<String, dynamic>;
-      expect(row['sem_id'], 2);
-      expect(row['start_date'], '2026-12-01');
-      expect(row['end_date'], '2027-02-28');
-      expect(row.containsKey('term_name'), isFalse, reason: 'the name comes from the master');
+      expect(row['term_name'], 'Term III');
+      expect(row.containsKey('sem_id'), isFalse, reason: 'not the fee Term master');
+      expect(row['start_date'], '2027-02-01');
+      expect(row['end_date'], '2027-05-31');
+    });
+
+    testWidgets('Edit Term: the name can be changed', (t) async {
+      final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
+      await t.tap(find.descendant(of: find.byKey(const ValueKey('term-1')), matching: find.byTooltip('Edit')));
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(find.byKey(const ValueKey('term-name'))).controller!.text, 'Term I');
+      expect(find.byKey(const ValueKey('term-idea-Term III')), findsNothing, reason: 'no ideas when editing');
+      await t.enterText(find.byKey(const ValueKey('term-name')), 'First Term');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('term-save')));
+      await t.pumpAndSettle();
+      final row = calls.lastWhere((c) => c.$1 == 'att_term_save').$2['p_row'] as Map<String, dynamic>;
+      expect(row['term_id'], 1);
+      expect(row['term_name'], 'First Term');
+      expect(row['start_date'], '2026-06-01');
     });
 
     testWidgets('Calendar: a day in the list opens for editing', (t) async {
       await show(t, const AttendanceSetupScreen(), setupRpc);
       await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
       await t.pumpAndSettle();
-      await t.tap(find.byKey(const ValueKey('cal-list-1')));
+      await t.tap(find.byKey(const ValueKey('cal-list-3')));
       await t.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('Back to normal'), findsOneWidget, reason: 'an existing entry');
-      expect(find.text("Children's Day"), findsWidgets, reason: 'its note loaded');
+      expect(find.text('Christmas'), findsWidgets, reason: 'its note loaded');
+    });
+
+    // user, 2026-11-25: "if the date is finished cannot edit"
+    testWidgets('Calendar: a day that is over shows what it was but does not open', (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      InkWell day(int d) => t.widget<InkWell>(find.byKey(ValueKey('cal-day-$d')));
+      expect(day(14).onTap, isNull, reason: '14-Nov is over');
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-day-14')), matching: find.text('Holiday')), findsOneWidget,
+          reason: 'still shows what it was');
+      expect(day(24).onTap, isNotNull, reason: 'today');
+      expect(day(30).onTap, isNotNull, reason: 'still to come');
+      // the list: a past entry has no Back to normal, and says why it does not open
+      expect(find.byKey(const ValueKey('cal-list-clear-1')), findsNothing);
+      expect(find.byKey(const ValueKey('cal-list-clear-3')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('cal-list-1')));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('14-Nov-2026 is over: a day that has passed cannot be changed.'), findsOneWidget);
     });
 
     testWidgets('Attendance Staff: add one from this year\'s staff; Add All', (t) async {
@@ -348,7 +419,8 @@ void main() {
       final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
       await t.tap(find.byKey(const ValueKey('att-setup-tab-1')));
       await t.pumpAndSettle();
-      expect(find.text('Division in-charge (PRIMARY)'), findsOneWidget, reason: 'the Role column');
+      expect(find.text('Division in-charge'), findsOneWidget, reason: 'the Role column');
+      expect(t.widget<Text>(find.byKey(const ValueKey('attstaff-div-2'))).data, 'PRIMARY', reason: 'the Division column');
       expect(find.text('Staff Roles'), findsNothing, reason: 'no tab of its own any more');
       // edit Lakshmi: make her Principal (all divisions) and a Teacher of PRIMARY
       await t.tap(find.byKey(const ValueKey('attstaff-edit-1')));
@@ -376,6 +448,33 @@ void main() {
       expect(row['roles'], [
         {'role_code': 'PRINCIPAL', 'div_id': null},
         {'role_code': 'DIVISION_INCHARGE', 'div_id': 2},
+      ]);
+    });
+
+    testWidgets('Attendance Staff: Division is always shown; a division needs a role', (t) async {
+      final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-1')));
+      await t.pumpAndSettle();
+      expect(find.text('Division'), findsWidgets, reason: 'the form field and the column');
+      await t.tap(find.byKey(const ValueKey('attstaff-edit-1')));
+      await t.pumpAndSettle();
+      // division first, no role yet: Save waits for the role
+      await t.tap(find.byKey(const ValueKey('attstaff-division')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('PRIMARY').last);
+      await t.pumpAndSettle();
+      expect(find.text('Pick the role for this division.'), findsOneWidget);
+      expect(t.widget<ElevatedButton>(find.byKey(const ValueKey('attstaff-save'))).onPressed, isNull);
+      await t.tap(find.byKey(const ValueKey('attstaff-role')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Teacher').last);
+      await t.pumpAndSettle();
+      expect(find.text('Pick the role for this division.'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('attstaff-save')));
+      await t.pumpAndSettle();
+      final row = calls.lastWhere((c) => c.$1 == 'att_staff_save').$2['p_row'] as Map<String, dynamic>;
+      expect(row['roles'], [
+        {'role_code': 'TEACHER', 'div_id': 2},
       ]);
     });
 
@@ -440,6 +539,79 @@ void main() {
       expect(colours.length, 3, reason: 'three kinds, three colours');
     });
 
+    // user, 2026-11-25: "include term on calender", then "remove term inside
+    // calender if term not created calender cannot be edit"
+    testWidgets("the calendar lists the month's terms, not on every day", (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const ValueKey('cal-term-2')), findsOneWidget, reason: 'November is in Term II');
+      expect(find.text('01-Oct-2026 to 31-Jan-2027'), findsOneWidget);
+      expect(find.byKey(const ValueKey('cal-term-1')), findsNothing, reason: 'Term I ended in September');
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-day-18')), matching: find.text('Term II')), findsNothing,
+          reason: 'no term inside the day boxes');
+      expect(find.byKey(const ValueKey('cal-term-gap')), findsNothing);
+    });
+
+    // user, 2026-11-25: "redesign calender"
+    testWidgets('the calendar: month bar, Today, the month\'s counts, the list by month', (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc, size: const Size(1920, 1080));
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'November 2026');
+      // Nov 2026 in Term II: 5 Sundays off, the 14th a holiday, the 21st a half day
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-summary'))).textSpan!.toPlainText(),
+          '23½ working days  ·  1 holiday  ·  5 weekly offs');
+      expect(find.text('NOVEMBER 2026'), findsOneWidget, reason: 'the list is grouped by month');
+      // Today: off in this month, brings the month back after moving
+      expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('cal-today'))).onPressed, isNull);
+      await t.tap(find.byTooltip('Next month'));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'December 2026');
+      await t.tap(find.byKey(const ValueKey('cal-today')));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'November 2026');
+    });
+
+    testWidgets('the calendar: a day no term covers is greyed and does not open', (t) async {
+      Future<dynamic> rpc(String fn, Map<String, dynamic> p) async {
+        if (fn != 'att_lookups') return setupRpc(fn, p);
+        final l = lookups();
+        // Term II ends on 26 November
+        l['terms'] = [
+          for (final x in (l['terms'] as List).cast<Map<String, dynamic>>())
+            x['term_id'] == 2 ? {...x, 'end_date': '2026-11-26'} : x,
+        ];
+        return l;
+      }
+
+      await show(t, const AttendanceSetupScreen(), rpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const ValueKey('cal-term-gap')), findsOneWidget);
+      InkWell day(int d) => t.widget<InkWell>(find.byKey(ValueKey('cal-day-$d')));
+      expect(day(25).onTap, isNotNull, reason: 'in Term II (ends on the 26th), not over');
+      expect(day(27).onTap, isNull, reason: 'no term: cannot be changed');
+    });
+
+    testWidgets('the calendar: no terms at all, nothing opens and Weekly Offs is off', (t) async {
+      Future<dynamic> rpc(String fn, Map<String, dynamic> p) async {
+        if (fn != 'att_lookups') return setupRpc(fn, p);
+        return lookups()..['terms'] = <Map<String, dynamic>>[];
+      }
+
+      await show(t, const AttendanceSetupScreen(), rpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text("Add the terms in Year & Terms first: the calendar opens for the terms' dates."), findsOneWidget);
+      expect(t.widget<InkWell>(find.byKey(const ValueKey('cal-day-18'))).onTap, isNull);
+      expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('att-weekly-offs'))).onPressed, isNull);
+    });
+
     testWidgets('Who Marks: teachers searched; Same as Monday and Class Teacher for FN', (t) async {
       final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
       await t.tap(find.byKey(const ValueKey('att-setup-tab-4')));
@@ -462,6 +634,166 @@ void main() {
         expect(at(w, 'AN'), 4, reason: 'Monday AN copied to day $w');
       }
       expect(at(7, 'FN'), isNull, reason: 'Sunday left alone');
+    });
+
+    // the redesign (user, 2026-11-25): sections down the left, the week, and
+    // who marks what this week
+    Map<String, dynamic> twoSections() {
+      final l = lookups();
+      l['sections'] = [
+        for (final s in (l['sections'] as List).cast<Map<String, dynamic>>())
+          s['cla_id'] == 11 ? {...s, 'academic_year_id': 1, 'stream_id': 1, 'set_up': true, 'is_active': true} : s,
+      ];
+      return l;
+    }
+
+    Future<dynamic> twoRpc(String fn, Map<String, dynamic> p) async => fn == 'att_lookups' ? twoSections() : setupRpc(fn, p);
+
+    for (final size in const [Size(1366, 768), Size(1920, 1080)]) {
+      testWidgets('Who Marks lays out at ${size.width.toInt()}: sections, week, this week', (t) async {
+        await show(t, const AttendanceSetupScreen(), twoRpc, size: size);
+        await t.tap(find.byKey(const ValueKey('att-setup-tab-4')));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.byKey(const ValueKey('who-sec-10')), findsOneWidget);
+        expect(find.byKey(const ValueKey('who-sec-11')), findsOneWidget);
+        expect(find.text('PRIMARY'), findsOneWidget, reason: 'grouped by division');
+        expect(find.text('Who Marks · I A'), findsOneWidget);
+        expect(find.text('Wednesday'), findsOneWidget);
+        expect(find.text('FN (FORENOON) · FROM 8:45 AM'), findsOneWidget);
+        // only Monday FN is set: Lakshmi (the class teacher) marks it
+        final week = find.byKey(const ValueKey('who-this-week'));
+        expect(find.descendant(of: week, matching: find.text('Lakshmi Narayanan R')), findsOneWidget);
+        expect(find.descendant(of: week, matching: find.text('Class teacher')), findsOneWidget);
+        expect(find.descendant(of: week, matching: find.text('FN  Mon')), findsOneWidget);
+        expect(find.descendant(of: week, matching: find.text('1 of 12 sessions, Monday to Saturday, have a teacher')), findsOneWidget);
+        expect(find.descendant(of: week, matching: find.text('FN  Tue–Sat')), findsOneWidget, reason: 'the sessions still without a teacher');
+        expect(find.descendant(of: week, matching: find.text('AN  Mon–Sat')), findsOneWidget);
+      });
+    }
+
+    testWidgets('Who Marks: a changed day shows until saved; Undo puts it back; Class Teacher for FN fills the week', (t) async {
+      await show(t, const AttendanceSetupScreen(), twoRpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-4')));
+      await t.pumpAndSettle();
+      expect(find.text('Not saved'), findsNothing);
+      expect(find.byKey(const ValueKey('who-undo')), findsNothing);
+      expect(t.widget<ElevatedButton>(find.byKey(const ValueKey('who-save'))).onPressed, isNull);
+      await t.tap(find.byKey(const ValueKey('who-class-teacher')));
+      await t.pumpAndSettle();
+      expect(find.text('Not saved'), findsNWidgets(5), reason: 'Tue to Sat change; Monday FN was already the class teacher');
+      expect(find.byKey(const ValueKey('who-sec-unsaved')), findsOneWidget);
+      final week = find.byKey(const ValueKey('who-this-week'));
+      expect(find.descendant(of: week, matching: find.text('FN  Mon–Sat')), findsOneWidget);
+      expect(find.byTooltip('6 sessions a week'), findsOneWidget);
+      expect(find.byTooltip('6 of 12 sessions, Monday to Saturday, have a teacher'), findsNWidgets(2), reason: 'the ring in the list and in This Week');
+      await t.tap(find.byKey(const ValueKey('who-undo')));
+      await t.pumpAndSettle();
+      expect(find.text('Not saved'), findsNothing);
+      expect(find.descendant(of: week, matching: find.text('FN  Mon')), findsOneWidget);
+    });
+
+    testWidgets('Who Marks: another section asks before dropping changes; the picked one stays after Save', (t) async {
+      final calls = await show(t, const AttendanceSetupScreen(), twoRpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-4')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('who-sec-11')));
+      await t.pumpAndSettle();
+      expect(find.text('Who Marks · I B'), findsOneWidget, reason: 'nothing changed: no question');
+      expect(find.text('Nobody picked yet. Pick the first-hour teacher of each session.'), findsOneWidget);
+      // I B has no class teacher: no Class Teacher for FN
+      expect(find.byKey(const ValueKey('who-class-teacher')), findsNothing);
+      expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('who-copy-monday'))).onPressed, isNull, reason: 'Monday is empty');
+      await t.tap(find.byKey(const ValueKey('who-11-1-FN')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Senthil Kumar P').last);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('who-sec-10')));
+      await t.pumpAndSettle();
+      expect(find.text('Discard changes?'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      expect(find.text('Who Marks · I B'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('who-save')));
+      await t.pumpAndSettle();
+      final save = calls.lastWhere((c) => c.$1 == 'att_session_teachers_save').$2;
+      expect(save['p_cla'], 11);
+      expect(find.text('Who Marks · I B'), findsOneWidget, reason: 'still on I B after the reload');
+    });
+
+    // Settings redesign (2026-11-26): the day line, three groups of tiles,
+    // each value in words, Not saved / Undo like Who Marks.
+    Future<void> openSettings(WidgetTester t) async {
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-5')));
+      await t.pumpAndSettle();
+    }
+
+    ElevatedButton saveButton(WidgetTester t) => t.widget<ElevatedButton>(find.byKey(const ValueKey('att-settings-save')));
+
+    for (final size in const [Size(1366, 768), Size(1920, 1080)]) {
+      testWidgets('Settings lays out at ${size.width.toInt()}: the day line and the three groups', (t) async {
+        await show(t, const AttendanceSetupScreen(), setupRpc, size: size);
+        await openSettings(t);
+        expect(t.takeException(), isNull);
+        final line = find.byKey(const ValueKey('settings-day-line'));
+        expect(find.descendant(of: line, matching: find.text('8:45 AM')), findsOneWidget);
+        expect(find.descendant(of: line, matching: find.text('1:15 PM')), findsOneWidget);
+        expect(find.descendant(of: line, matching: find.text('6:00 PM')), findsOneWidget);
+        expect(find.descendant(of: line, matching: find.text('Forenoon · 4 h 30 min')), findsOneWidget);
+        for (final g in ['THE SCHOOL DAY', 'OFFICE', 'TEACHER APP & PARENT SMS']) {
+          expect(find.text(g), findsOneWidget);
+        }
+        // every value in words (today is 24-Nov-2026)
+        expect(find.text('Today and 3 days back · from 21-Nov-2026'), findsOneWidget);
+        expect(find.text('Below 75% a student is on the shortage list'), findsOneWidget);
+        expect(find.text('For 2 h after submitting'), findsOneWidget);
+        expect(find.text('Sent 30 min after a register is submitted'), findsOneWidget);
+        expect(find.text('Not saved'), findsNothing);
+        expect(saveButton(t).onPressed, isNull, reason: 'nothing changed');
+      });
+    }
+
+    testWidgets('Settings: a change shows until saved; Undo puts it back; Save sends every rule', (t) async {
+      final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
+      await openSettings(t);
+      expect(find.byKey(const ValueKey('att-settings-undo')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('setting-allow_backdated_days-minus')));
+      await t.pumpAndSettle();
+      expect(find.text('Today and 2 days back · from 22-Nov-2026'), findsOneWidget);
+      expect(find.text('Not saved'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('att-settings-undo')));
+      await t.pumpAndSettle();
+      expect(find.text('Not saved'), findsNothing);
+      expect(find.text('Today and 3 days back · from 21-Nov-2026'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('setting-teacher_edit_window_minutes-add')));
+      await t.pumpAndSettle();
+      expect(find.text('For 2 h 15 min after submitting'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('att-settings-save')));
+      await t.pumpAndSettle();
+      final row = calls.lastWhere((c) => c.$1 == 'att_settings_save').$2['p_row'] as Map;
+      expect(row['teacher_edit_window_minutes'], '135');
+      expect(row['allow_backdated_days'], '3');
+      expect(row['min_attendance_pct'], '75');
+      expect(row['fn_start_time'], '08:45:00');
+      expect(row['auto_lock_time'], '18:00:00');
+    });
+
+    testWidgets('Settings: a wrong value says why and blocks Save', (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc);
+      await openSettings(t);
+      await t.enterText(find.byKey(const ValueKey('setting-min_attendance_pct')), '120');
+      await t.pumpAndSettle();
+      expect(find.text('Enter 0 to 100'), findsOneWidget);
+      expect(saveButton(t).onPressed, isNull);
+      expect(t.widget<InkWell>(find.byKey(const ValueKey('setting-min_attendance_pct-add'))).onTap, isNull, reason: 'already over 100');
+      await t.enterText(find.byKey(const ValueKey('setting-min_attendance_pct')), '80');
+      await t.pumpAndSettle();
+      expect(find.text('Below 80% a student is on the shortage list'), findsOneWidget);
+      expect(saveButton(t).onPressed, isNotNull);
+      await t.enterText(find.byKey(const ValueKey('setting-absent_sms_delay_minutes')), '');
+      await t.pumpAndSettle();
+      expect(find.text('Enter a number'), findsOneWidget);
+      expect(saveButton(t).onPressed, isNull);
     });
   });
 
@@ -543,12 +875,303 @@ void main() {
 
     testWidgets('absentees and the monthly register lay out', (t) async {
       await show(t, const AttendanceReportScreen(), reportRpc);
-      await t.tap(find.byKey(const ValueKey('rep-tab-1')));
-      await t.pumpAndSettle();
-      expect(find.text('Nobody missed a session on these dates'), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('rep-tab-2')));
       await t.pumpAndSettle();
+      expect(find.text('Nobody missed a session on these dates'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('rep-tab-3')));
+      await t.pumpAndSettle();
       expect(find.textContaining('MANOJ'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+
+    // Standard filter + Shortage only as a tick (user, 2026-11-26)
+    Map<String, dynamic> twoStandards() {
+      final l = lookups();
+      l['sections'] = [
+        {'cla_id': 10, 'claname': 'I A', 'cour_id': 4, 'courname': 'I', 'div_id': 2, 'set_up': true, 'is_active': true, 'strength': 3},
+        {'cla_id': 12, 'claname': 'II A', 'cour_id': 5, 'courname': 'II', 'div_id': 2, 'set_up': true, 'is_active': true, 'strength': 2},
+        {'cla_id': 13, 'claname': 'II B', 'cour_id': 5, 'courname': 'II', 'div_id': 2, 'set_up': true, 'is_active': true, 'strength': 2},
+      ];
+      return l;
+    }
+
+    Future<dynamic> stdRpc(String fn, Map<String, dynamic> p) async => switch (fn) {
+          'att_lookups' => twoStandards(),
+          'att_report_summary' => {
+              'min_pct': 75,
+              'rows': [
+                {'stu_id': 492, 'stuadmno': 'ADM00180', 'stuname': 'DHARSHINI S', 'cla_id': 10, 'claname': 'I A', 'working_days': 20.0, 'present_days': 19.0,
+                  'absent_sessions': 2, 'leave_sessions': 0, 'attendance_pct': 95.0},
+                {'stu_id': 683, 'stuadmno': 'ADM00202', 'stuname': 'MANOJ', 'cla_id': 10, 'claname': 'I A', 'working_days': 20.0, 'present_days': 10.0,
+                  'absent_sessions': 10, 'leave_sessions': 10, 'attendance_pct': 50.0},
+                {'stu_id': 700, 'stuadmno': 'ADM00210', 'stuname': 'RAGHU K', 'cla_id': 12, 'claname': 'II A', 'working_days': 20.0, 'present_days': 20.0,
+                  'absent_sessions': 0, 'leave_sessions': 0, 'attendance_pct': 100.0},
+                {'stu_id': 701, 'stuadmno': 'ADM00211', 'stuname': 'SELVI M', 'cla_id': 13, 'claname': 'II B', 'working_days': 20.0, 'present_days': 12.0,
+                  'absent_sessions': 16, 'leave_sessions': 0, 'attendance_pct': 60.0},
+              ],
+            },
+          'att_report_absentees' => [
+              {'att_date': '2026-11-24', 'session_code': 'FN', 'stu_id': 683, 'stuadmno': 'ADM00202', 'stuname': 'MANOJ', 'cla_id': 10, 'claname': 'I A',
+                'status_code': 'A', 'status_name': 'Absent'},
+              {'att_date': '2026-11-24', 'session_code': 'FN', 'stu_id': 701, 'stuadmno': 'ADM00211', 'stuname': 'SELVI M', 'cla_id': 13, 'claname': 'II B',
+                'status_code': 'A', 'status_name': 'Absent'},
+            ],
+          _ => reportRpc(fn, p),
+        };
+
+    Future<void> pick(WidgetTester t, String key, String item) async {
+      await t.tap(find.byKey(ValueKey(key)));
+      await t.pumpAndSettle();
+      await t.tap(find.text(item).last);
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('summary: a standard keeps its sections; Shortage only is a tick', (t) async {
+      await show(t, const AttendanceReportScreen(), stdRpc);
+      expect(find.text('SELVI M'), findsOneWidget);
+      expect(find.byType(FilterChip), findsNothing);
+      await pick(t, 'rep-standard', 'II');
+      expect(find.text('DHARSHINI S'), findsNothing);
+      expect(find.text('MANOJ'), findsNothing);
+      expect(find.text('RAGHU K'), findsOneWidget);
+      expect(find.text('SELVI M'), findsOneWidget);
+      // Shortage only: only SELVI (60%) of II is below 75%
+      final tick = find.descendant(of: find.byKey(const ValueKey('rep-short')), matching: find.byType(Checkbox));
+      expect(t.widget<Checkbox>(tick).value, isFalse);
+      await t.tap(find.text('Shortage only'));
+      await t.pumpAndSettle();
+      expect(t.widget<Checkbox>(tick).value, isTrue);
+      expect(find.text('RAGHU K'), findsNothing);
+      expect(find.text('SELVI M'), findsOneWidget);
+      // back to every standard: the tick stays, MANOJ (50%) comes back
+      await pick(t, 'rep-standard', 'All standards');
+      expect(find.text('MANOJ'), findsOneWidget);
+      expect(find.text('DHARSHINI S'), findsNothing);
+    });
+
+    /// Ticks [items] in the open section panel and applies.
+    Future<void> tickSections(WidgetTester t, String field, List<String> items) async {
+      await t.tap(find.byKey(ValueKey(field)));
+      await t.pumpAndSettle();
+      for (final i in items) {
+        await t.tap(find.widgetWithText(CheckboxListTile, i));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byKey(const ValueKey('multi-pick-apply')));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('summary: sections are ticks -- only the standard\'s; one ticked is asked for alone', (t) async {
+      final calls = await show(t, const AttendanceReportScreen(), stdRpc);
+      await pick(t, 'rep-standard', 'II');
+      await t.tap(find.byKey(const ValueKey('rep-section')));
+      await t.pumpAndSettle();
+      expect(find.widgetWithText(CheckboxListTile, 'II A'), findsOneWidget);
+      expect(find.widgetWithText(CheckboxListTile, 'II B'), findsOneWidget);
+      expect(find.widgetWithText(CheckboxListTile, 'I A'), findsNothing, reason: 'another standard');
+      await t.tap(find.widgetWithText(CheckboxListTile, 'II B'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('multi-pick-apply')));
+      await t.pumpAndSettle();
+      expect(calls.lastWhere((c) => c.$1 == 'att_report_summary').$2['p_cla'], 13);
+      expect(find.text('RAGHU K'), findsNothing);
+      expect(find.text('SELVI M'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('rep-section')), matching: find.text('II B')), findsOneWidget);
+      // another standard keeps no tick of II
+      await pick(t, 'rep-standard', 'I');
+      expect(find.descendant(of: find.byKey(const ValueKey('rep-section')), matching: find.text('All sections')), findsOneWidget);
+      expect(find.text('MANOJ'), findsOneWidget);
+    });
+
+    testWidgets('the Section box is the same size as the Standard dropdown beside it', (t) async {
+      await show(t, const AttendanceReportScreen(), stdRpc);
+      for (final (tab, key) in const [(0, 'rep'), (1, 'day'), (2, 'abs'), (3, 'reg')]) {
+        await t.tap(find.byKey(ValueKey('rep-tab-$tab')));
+        await t.pumpAndSettle();
+        final std = t.getRect(find.byKey(ValueKey('$key-standard')));
+        final sec = t.getRect(find.byKey(ValueKey('$key-section')));
+        expect(sec.height, moreOrLessEquals(std.height, epsilon: 0.01), reason: '$key: same height');
+        expect(sec.width, moreOrLessEquals(std.width, epsilon: 0.01), reason: '$key: same width');
+        expect(sec.top, moreOrLessEquals(std.top, epsilon: 0.01), reason: '$key: on one line');
+      }
+    });
+
+    testWidgets('summary: no standard -- sections grouped by standard, a heading ticks its standard', (t) async {
+      final calls = await show(t, const AttendanceReportScreen(), stdRpc);
+      await t.tap(find.byKey(const ValueKey('rep-section')));
+      await t.pumpAndSettle();
+      expect(find.widgetWithText(CheckboxListTile, 'I A'), findsOneWidget);
+      await t.tap(find.widgetWithText(CheckboxListTile, 'II'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('multi-pick-apply')));
+      await t.pumpAndSettle();
+      expect(calls.lastWhere((c) => c.$1 == 'att_report_summary').$2['p_cla'], isNull, reason: 'two sections: all asked for, kept here');
+      expect(find.text('MANOJ'), findsNothing);
+      expect(find.text('RAGHU K'), findsOneWidget);
+      expect(find.text('SELVI M'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('rep-section')), matching: find.text('II A, II B')), findsOneWidget);
+    });
+
+    // Day-wise (user, 2026-11-27: "add day wise attendance report")
+    Map<String, dynamic> dayOf(String date) => {
+          'date': date,
+          'today': '2026-11-24',
+          'settings': settings,
+          'sections': [
+            {'cla_id': 10, 'claname': 'I A', 'courname': 'I', 'class_teacher': 'Lakshmi Narayanan R', 'strength': 30, 'in_year': true,
+              'fn_working': true, 'an_working': true, 'day_type': 'WORKING', 'term_name': 'Term II',
+              'fn': {'status': 'SUBMITTED', 'total': 30, 'present': 27, 'absent': 2, 'leave': 1},
+              'an': {'status': 'DRAFT', 'total': 30, 'present': 28, 'absent': 2, 'leave': 0}},
+            {'cla_id': 12, 'claname': 'II A', 'courname': 'II', 'strength': 20, 'in_year': true,
+              'fn_working': true, 'an_working': true, 'day_type': 'WORKING', 'term_name': 'Term II',
+              'fn': {'status': 'SUBMITTED', 'total': 20, 'present': 20, 'absent': 0, 'leave': 0}, 'an': null},
+            {'cla_id': 13, 'claname': 'II B', 'courname': 'II', 'strength': 20, 'in_year': true,
+              'fn_working': true, 'an_working': true, 'day_type': 'WORKING', 'term_name': 'Term II',
+              'fn': {'status': 'LOCKED', 'total': 20, 'present': 10, 'absent': 10, 'leave': 0}, 'an': null},
+          ],
+        };
+
+    Future<dynamic> dayRpc(String fn, Map<String, dynamic> p) async => fn == 'att_register_day' ? dayOf(p['p_date'] as String) : stdRpc(fn, p);
+
+    for (final size in const [Size(1366, 768), Size(1920, 1080)]) {
+      testWidgets('day-wise at ${size.width.toInt()}: each section FN / AN, registers, subtotal and total', (t) async {
+        await show(t, const AttendanceReportScreen(), dayRpc, size: size);
+        await t.tap(find.byKey(const ValueKey('rep-tab-1')));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.text('Day-wise Attendance'), findsOneWidget);
+        final banner = find.byKey(const ValueKey('day-banner'));
+        expect(find.descendant(of: banner, matching: find.text('Tuesday, 24 November 2026')), findsOneWidget);
+        expect(find.descendant(of: banner, matching: find.textContaining('Term II')), findsOneWidget);
+        // I A: FN 27 of 30 = 90.0%, AN (draft) 28 of 30 = 93.3%
+        final ia = find.byKey(const ValueKey('day-sec-10'));
+        expect(find.descendant(of: ia, matching: find.text('90.0%')), findsOneWidget);
+        expect(find.descendant(of: ia, matching: find.text('93.3%')), findsOneWidget);
+        expect(find.descendant(of: ia, matching: find.text('FN Submitted')), findsOneWidget);
+        expect(find.descendant(of: ia, matching: find.text('AN Draft')), findsOneWidget);
+        expect(find.descendant(of: ia, matching: find.text('Lakshmi Narayanan R')), findsOneWidget);
+        // II A: AN not entered
+        final iia = find.byKey(const ValueKey('day-sec-12'));
+        expect(find.descendant(of: iia, matching: find.text('AN Not entered')), findsOneWidget);
+        expect(find.descendant(of: iia, matching: find.text('100%')), findsOneWidget);
+        expect(find.descendant(of: find.byKey(const ValueKey('day-sec-13')), matching: find.text('FN Locked')), findsOneWidget);
+        // II's two sections: FN 30 of 40 = 75.0%
+        expect(find.descendant(of: find.byKey(const ValueKey('day-sub-II')), matching: find.text('75.0%')), findsOneWidget);
+        expect(find.byKey(const ValueKey('day-sub-I')), findsNothing, reason: 'one section: no subtotal');
+        // all: strength 70, FN 57 of 70 = 81.4%
+        final total = find.byKey(const ValueKey('day-total'));
+        expect(find.descendant(of: total, matching: find.text('All 3 sections')), findsOneWidget);
+        expect(find.descendant(of: total, matching: find.text('70')), findsWidgets);
+        expect(find.descendant(of: total, matching: find.text('81.4%')), findsOneWidget);
+        final strip = find.byKey(const ValueKey('day-strip'));
+        expect(find.descendant(of: strip, matching: find.textContaining('Registers not entered')), findsOneWidget);
+        expect(find.descendant(of: strip, matching: find.textContaining('57 of 70')), findsOneWidget);
+      });
+    }
+
+    testWidgets('day-wise: a standard keeps its sections; the days step back, not past today', (t) async {
+      final calls = await show(t, const AttendanceReportScreen(), dayRpc);
+      await t.tap(find.byKey(const ValueKey('rep-tab-1')));
+      await t.pumpAndSettle();
+      await pick(t, 'day-standard', 'II');
+      expect(find.byKey(const ValueKey('day-sec-10')), findsNothing);
+      expect(find.byKey(const ValueKey('day-sec-12')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('day-total')), matching: find.text('All 2 sections')), findsOneWidget);
+      expect(t.widget<IconButton>(find.byKey(const ValueKey('day-next'))).onPressed, isNull, reason: 'today is the last day');
+      await t.tap(find.byKey(const ValueKey('day-prev')));
+      await t.pumpAndSettle();
+      expect(calls.lastWhere((c) => c.$1 == 'att_register_day').$2['p_date'], '2026-11-23');
+      expect(find.text('Monday, 23 November 2026'), findsOneWidget);
+      expect(find.byKey(const ValueKey('day-sec-10')), findsNothing, reason: 'the standard stays picked');
+      expect(t.widget<IconButton>(find.byKey(const ValueKey('day-next'))).onPressed, isNotNull);
+    });
+
+    testWidgets('absentees: a standard keeps its sections', (t) async {
+      await show(t, const AttendanceReportScreen(), stdRpc);
+      await t.tap(find.byKey(const ValueKey('rep-tab-2')));
+      await t.pumpAndSettle();
+      expect(find.text('MANOJ'), findsOneWidget);
+      expect(find.text('SELVI M'), findsOneWidget);
+      await pick(t, 'abs-standard', 'I');
+      expect(find.text('MANOJ'), findsOneWidget);
+      expect(find.text('SELVI M'), findsNothing);
+      // ticks: II B alone
+      await pick(t, 'abs-standard', 'All standards');
+      await tickSections(t, 'abs-section', ['II B']);
+      expect(find.text('MANOJ'), findsNothing);
+      expect(find.text('SELVI M'), findsOneWidget);
+    });
+
+    // Monthly Register redesign (2026-11-26): the month fits, names whole
+    // (admission no under them), counts on top, key at the foot.
+    Future<dynamic> regRpc(String fn, Map<String, dynamic> p) async => switch (fn) {
+          'att_report_register' => {
+              'days': [
+                for (var d = 1; d <= 30; d++)
+                  {
+                    'date': '2026-11-${d.toString().padLeft(2, '0')}',
+                    'fn_working': DateTime(2026, 11, d).weekday != 7 && d != 14,
+                    'an_working': DateTime(2026, 11, d).weekday != 7 && d != 14,
+                    'day_type': d == 14 ? 'HOLIDAY' : (DateTime(2026, 11, d).weekday == 7 ? 'WEEKEND' : 'WORKING'),
+                    'remarks': d == 14 ? "Children's Day" : null,
+                  },
+              ],
+              'students': [
+                {'stu_id': 1, 'stuadmno': 'ADM00810', 'stuname': 'ISHWARYA VIJAYAKUMAR RAJALAKSHMI',
+                  'marks': {'2026-11-23 FN': 'P', '2026-11-23 AN': 'P', '2026-11-24 FN': 'A', '2026-11-24 AN': 'P'}, 'working_sessions': 4, 'present_sessions': 3},
+                {'stu_id': 2, 'stuadmno': 'ADM00811', 'stuname': 'ADITHYA ELANGOVAN',
+                  'marks': {'2026-11-23 FN': 'P', '2026-11-23 AN': 'P', '2026-11-24 FN': 'P', '2026-11-24 AN': 'P'}, 'working_sessions': 4, 'present_sessions': 4},
+              ],
+            },
+          _ => reportRpc(fn, p),
+        };
+
+    for (final size in const [Size(1366, 768), Size(1920, 1080)]) {
+      testWidgets('monthly register at ${size.width.toInt()}: the month fits, names whole, counts and key', (t) async {
+        await show(t, const AttendanceReportScreen(), regRpc, size: size);
+        await t.tap(find.byKey(const ValueKey('rep-tab-3')));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.text('November 2026'), findsOneWidget);
+        expect(t.widget<IconButton>(find.byKey(const ValueKey('reg-next'))).onPressed, isNull, reason: 'no month after today\'s');
+        expect(t.widget<IconButton>(find.byKey(const ValueKey('reg-prev'))).onPressed, isNotNull);
+        // the 30th is on screen: the month needs no sideways scroll
+        expect(t.getRect(find.byKey(const ValueKey('reg-day-30'))).right, lessThanOrEqualTo(size.width - 300));
+        // the long name is whole, the admission no on its own line
+        final name = find.text('ISHWARYA VIJAYAKUMAR RAJALAKSHMI');
+        expect(name, findsOneWidget);
+        expect(t.renderObject<RenderParagraph>(name).didExceedMaxLines, isFalse);
+        expect(find.text('ADM00810'), findsOneWidget);
+        // present days / working days and the %
+        expect(find.text('1½ / 2'), findsOneWidget);
+        expect(find.text('75.0%'), findsOneWidget);
+        expect(find.text('100%'), findsOneWidget);
+        final strip = find.byKey(const ValueKey('reg-strip'));
+        expect(find.descendant(of: strip, matching: find.textContaining('Registers not entered')), findsOneWidget);
+        expect(find.byKey(const ValueKey('reg-key')), findsOneWidget);
+        expect(find.text('Not entered'), findsOneWidget);
+        expect(find.byTooltip("Holiday · Children's Day"), findsOneWidget);
+      });
+    }
+
+    testWidgets('monthly register: sections are ticks; several show under their own headings', (t) async {
+      final calls = await show(t, const AttendanceReportScreen(), stdRpc);
+      List<Object?> asked() => [for (final c in calls) if (c.$1 == 'att_report_register') c.$2['p_cla']];
+      await t.tap(find.byKey(const ValueKey('rep-tab-3')));
+      await t.pumpAndSettle();
+      expect(asked(), [10], reason: 'opens on the first section');
+      expect(find.byKey(const ValueKey('reg-head-10')), findsNothing, reason: 'one section: no heading');
+      // a new standard, nothing ticked: all its sections
+      calls.clear();
+      await pick(t, 'reg-standard', 'II');
+      expect(asked().toSet(), {12, 13});
+      expect(find.byKey(const ValueKey('reg-head-12')), findsOneWidget);
+      expect(find.byKey(const ValueKey('reg-head-13')), findsOneWidget);
+      // II B ticked alone
+      calls.clear();
+      await tickSections(t, 'reg-section', ['II B']);
+      expect(asked(), [13]);
+      expect(find.byKey(const ValueKey('reg-head-13')), findsNothing);
       expect(t.takeException(), isNull);
     });
   });

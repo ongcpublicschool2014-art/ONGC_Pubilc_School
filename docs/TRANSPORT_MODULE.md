@@ -88,6 +88,7 @@ flowchart LR
 | `tr_vehicle_gps_device` | History of which tracker was on which vehicle, and from/to when (GPS Mapping). |
 | `tr_staff` | Drivers, conductors and attenders: licence and its validity, photo, vendor. |
 | `tr_staff_document` | Staff documents with expiry. |
+| `tr_notification_template` | The text of each parent alert, per event, channel (SMS / WhatsApp / push / email) and language, with its DLT template id (a master since transport_30). |
 
 ### 3.3 Year records (`transport20262027`)
 
@@ -104,7 +105,7 @@ flowchart LR
 | `tr_gps_ping` | Every GPS position received (partitioned by month, with a default partition). |
 | `tr_vehicle_live` | The latest position of each vehicle (what the parents' map reads). |
 | `tr_fuel_log` | Fuel fills. |
-| `tr_notification_template`, `tr_notification_log`, `tr_notify_contact` | Parent alerts (for example "bus arriving in 10 minutes"). |
+| `tr_notification_log`, `tr_notify_contact` | Parent alerts (for example "bus arriving in 10 minutes"): the send log and the parents' contacts. |
 | `tr_staff_leave`, `tr_student_trip_exception`, `tr_trip_event` | Leave, one-day changes for a student, trip events. |
 
 Report views: `v_schedule_occupancy` (seats used per schedule), `v_fee_demand` (students per stage), `v_document_expiry`, `v_trip_summary`, `v_stop_punctuality`, `v_vehicle_monthly`.
@@ -287,8 +288,8 @@ They are ready for the features in section 11.
 |---|---|
 | Daily trip generation | `fn_generate_trips` exists; nothing runs it each day (it needs a scheduled job). Until then trips have no status and parents see "today" instead of "on the way". |
 | Trip start/end from GPS, arrivals at stops, overspeed and long-halt events | Settings and `tr_trip_event` exist; no logic writes them. |
-| Parent alerts (bus arriving) | `fn_queue_eta_alerts` can queue messages into `tr_notification_log`; no sender (SMS / WhatsApp / push) and no template screen. |
-| Notify contacts, staff leave, one-day student changes | Tables only; no screen. |
+| Parent alerts (bus arriving) | The texts are typed in Transport → Notification Templates (each alert, channel and language, with its `{fields}` and DLT ID). `fn_queue_eta_alerts` can queue the bus-arriving message into `tr_notification_log`; the other alerts are not queued yet, and there is no sender (SMS / WhatsApp / push). |
+| Notify contacts, staff leave | Tables only; no screen. One-day student changes (`tr_student_trip_exception`) have their screen: Transport → Daily Trips, Day-wise Exceptions tab (absent, parent pickup or other, for the pickup, the drop or both ways). The day's trips show them straight away; a student marked on the bus stays as marked. |
 | GPS trackers on live | The receiver is deployed and its key set on live. Trackers must be added (IMEI), mapped to vehicles and pointed at the address. TCP trackers need a Traccar server. |
 | Route A1 stop positions | Its 10 stops still hold a 90 / 90 placeholder; place them with the stop map. |
 

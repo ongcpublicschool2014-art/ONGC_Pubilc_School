@@ -41,6 +41,12 @@ const kStaffGenders = <(Object?, String)>[('M', 'Male'), ('F', 'Female'), ('T', 
 const kStaffCareOf = <(Object?, String)>[(1, 'Father'), (2, 'Mother'), (3, 'Husband'), (4, 'Wife'), (5, 'Guardian')];
 const kStaffTransport = <(Object?, String)>[('OWN', 'Own Transport'), ('BUS', 'School Bus')];
 
+/// Teaching / Non-Teaching staff of the year (user, 2026-11-25), staffmast.stafftype.
+const kStaffTypes = <(Object?, String)>[('TEACHING', 'Teaching'), ('NON-TEACHING', 'Non-Teaching')];
+
+/// "Teaching" / "Non-Teaching", or '' when not set.
+String staffTypeName(Object? v) => kStaffTypes.where((t) => t.$1 == v).map((t) => t.$2).firstOrNull ?? '';
+
 const kStaffBloodGroups = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']; // as Admission Entry
 
 // Offered even before anyone has typed them (live starts empty).
@@ -156,6 +162,7 @@ const _kAll = 'all';
 const _kNotYear = 'notyear';
 const _kRelieved = 'relieved';
 const _kDes = 'des:'; // + designation ('' = none)
+const _kType = 'type:'; // + TEACHING / NON-TEACHING ('' = not set)
 
 class _Group {
   final String key, title, icon;
@@ -242,10 +249,13 @@ class _StaffScreenState extends State<StaffScreen> {
     }
     final names = byDes.keys.where((d) => d.isNotEmpty).toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     final notYear = working.where((r) => r['in_year'] != true).length;
+    int ofType(String t) => working.where((r) => r['in_year'] == true && trText(r['stafftype']) == t).length;
     return [
       _Group(_kAll, 'All Staff', 'people', working.length),
+      for (final t in kStaffTypes) _Group('$_kType${t.$1}', '${t.$2} Staff', 'teacher', ofType(t.$1 as String)),
       for (final d in names) _Group('$_kDes$d', d, 'briefcase', byDes[d]!),
       if ((byDes[''] ?? 0) > 0) _Group(_kDes, 'No Designation', 'user', byDes['']!),
+      if (ofType('') > 0) _Group(_kType, 'Staff Type Not Set', 'user-tick', ofType('')),
       if (notYear > 0) _Group(_kNotYear, 'Not This Year', 'calendar-remove', notYear),
       _Group(_kRelieved, 'Relieved', 'logout', _rows.length - working.length),
     ];
@@ -256,6 +266,8 @@ class _StaffScreenState extends State<StaffScreen> {
       _kAll => _rows.where(_working),
       _kNotYear => _rows.where((r) => _working(r) && r['in_year'] != true),
       _kRelieved => _rows.where((r) => !_working(r)),
+      _ when _group.startsWith(_kType) =>
+        _rows.where((r) => _working(r) && r['in_year'] == true && trText(r['stafftype']) == _group.substring(_kType.length)),
       _ => _rows.where((r) => _working(r) && _designation(r) == _group.substring(_kDes.length)),
     };
     final q = _search.text.trim().toLowerCase();
@@ -516,7 +528,15 @@ class _StaffScreenState extends State<StaffScreen> {
               Expanded(child: Text(name, style: AppUI.cell, maxLines: 1, overflow: TextOverflow.ellipsis)),
             ]),
           ),
-          Expanded(flex: 3, child: Text(des.isEmpty ? '-' : des, style: AppUI.cell, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          Expanded(
+            flex: 3,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(des.isEmpty ? '-' : des, style: AppUI.cell, maxLines: 1, overflow: TextOverflow.ellipsis),
+              // Teaching / Non-Teaching, under the designation
+              if (staffTypeName(r['stafftype']).isNotEmpty)
+                Text(staffTypeName(r['stafftype']), style: AppUI.muted, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ]),
+          ),
           Expanded(flex: 2, child: Text(trText(r['mobileno']), style: AppUI.cell)),
           Expanded(flex: 2, child: Text(r['joindate'] == null ? '-' : formatDate(r['joindate'] as String?), style: AppUI.cell)),
           Expanded(flex: 2, child: Text(staffServiceText(r).isEmpty ? '-' : staffServiceText(r), style: AppUI.cell)),
@@ -1125,6 +1145,7 @@ class StaffProfileState extends State<StaffProfile> {
     final s = widget.staff;
     final name = s == null ? '' : trText(s['stafname']);
     final des = trText(s?['designation']);
+    final type = staffTypeName(s?['stafftype']);
     final code = trText(s?['emp_code']);
     final service = s == null ? '' : staffServiceText(s);
     final before = _exp.fold<int>(0, (t, e) => t + (staffMonths(e.from, e.to) ?? 0));
@@ -1153,7 +1174,7 @@ class StaffProfileState extends State<StaffProfile> {
             Text(
               s == null
                   ? 'Fill in the details below, then Save.'
-                  : [if (des.isNotEmpty) des, if (code.isNotEmpty) 'Employee Code $code'].join('  ·  '),
+                  : [if (des.isNotEmpty) des, if (type.isNotEmpty) '$type Staff', if (code.isNotEmpty) 'Employee Code $code'].join('  ·  '),
               style: AppUI.muted,
             ),
             if (s != null) ...[
@@ -1241,7 +1262,7 @@ class StaffProfileState extends State<StaffProfile> {
     final job = _card(
       icon: 'briefcase',
       title: 'Employment',
-      subtitle: 'Employee code, designation and transport for $year.',
+      subtitle: 'Employee code, designation, staff type and transport for $year.',
       child: _form(_job, [
         const TrField('emp_code', 'Employee Code', kind: TrKind.upper, required: true, maxLength: 30),
         // From the school's Staff Designation list (the same list as Users);
@@ -1256,6 +1277,8 @@ class StaffProfileState extends State<StaffProfile> {
             },
             onAdd: _addDesignation,
             addLabel: 'Add New Designation'),
+        // user, 2026-11-25: "add teaching or non teaching staff"
+        const TrField('stafftype', 'Staff Type', kind: TrKind.choice, required: true, options: kStaffTypes, hint: 'Teaching or Non-Teaching'),
         const TrField('joindate', 'Date of Joining', kind: TrKind.date, required: true),
         const TrField('confirmationdate', 'Confirmation Date', kind: TrKind.date),
         const TrField('qualification', 'Qualification', maxLength: 30, hint: 'e.g. M.Sc., B.Ed.'),
