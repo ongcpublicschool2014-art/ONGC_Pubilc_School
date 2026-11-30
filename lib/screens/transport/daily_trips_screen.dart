@@ -10,7 +10,9 @@ import '../../widgets/app_dropdown_field.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/pill_tab.dart';
 import 'transport_master_panel.dart';
+import 'trip_exceptions_panel.dart';
 import 'trip_replace_dialog.dart';
 import 'trip_riders_dialog.dart';
 
@@ -25,6 +27,9 @@ import 'trip_riders_dialog.dart';
 /// pickup; on a drop Dropped / Not boarded / Parent pickup). A cancelled trip
 /// of today or later (e.g. a bus broken down) can be replaced: another
 /// vehicle runs it with its stops and riders (Replace, tr_trip_replace).
+/// The second tab, Day-wise Exceptions (TripExceptionsPanel), takes the
+/// students who will not travel on a day (absent, parent pickup), on the
+/// same day; the trips are loaded again when it changed them.
 class DailyTripsScreen extends StatefulWidget {
   /// The server calls; the tests give their own.
   final Future<Map<String, dynamic>> Function(String date)? loadDay;
@@ -36,6 +41,11 @@ class DailyTripsScreen extends StatefulWidget {
   final Future<void> Function(String date, int tripId, List<Map<String, dynamic>> students, List<Map<String, dynamic>> staff)? saveBoarding;
   final Future<void> Function(String date, Map<String, dynamic> row)? replaceTrip;
   final Future<Map<String, dynamic>> Function(String date, int tripId)? loadRiderOptions;
+
+  /// The Day-wise Exceptions tab's server calls.
+  final Future<Map<String, dynamic>> Function(String date)? loadExceptions;
+  final Future<Map<String, dynamic>> Function(String date, List<Map<String, dynamic>> rows)? saveExceptions;
+  final Future<int> Function(String date, int id)? removeException;
 
   /// Today; the computer's date when null.
   final DateTime? today;
@@ -51,6 +61,9 @@ class DailyTripsScreen extends StatefulWidget {
     this.saveBoarding,
     this.replaceTrip,
     this.loadRiderOptions,
+    this.loadExceptions,
+    this.saveExceptions,
+    this.removeException,
     this.today,
   });
 
@@ -92,6 +105,13 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
   bool _busy = false;
   String? _error;
   String _query = '';
+
+  /// The open tab: false the trips, true Day-wise Exceptions.
+  bool _exceptionsTab = false;
+
+  /// The trips as listed are out of date (another day chosen, or exceptions
+  /// saved, on the Day-wise Exceptions tab): loaded again on coming back.
+  bool _stale = false;
 
   DateTime get _today {
     final t = widget.today ?? DateTime.now();
@@ -159,6 +179,22 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
     if (day == _date || !await _discardOk()) return;
     setState(() => _date = day);
     await _load();
+  }
+
+  /// The trips, or Day-wise Exceptions (unsaved trip changes go first). Back
+  /// on the trips, they are loaded again if the exceptions changed them.
+  Future<void> _openTab(bool exceptions) async {
+    if (exceptions == _exceptionsTab || _busy) return;
+    if (exceptions && !await _discardOk()) return;
+    if (!mounted) return;
+    setState(() {
+      _exceptionsTab = exceptions;
+      if (exceptions) _changes.clear();
+    });
+    if (!exceptions && _stale) {
+      _stale = false;
+      await _load();
+    }
   }
 
   Future<void> _pickDate() async {
@@ -705,44 +741,85 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return Container(
+      decoration: AppUI.card(),
+      padding: EdgeInsets.all(AppUI.cardPad),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          PillTab(
+            key: const ValueKey('dt-tab-trips'),
+            icon: 'calendar-tick',
+            label: 'Daily Trips',
+            selected: !_exceptionsTab,
+            onTap: () => _openTab(false),
+          ),
+          SizedBox(width: PillTab.gap(context)),
+          PillTab(
+            key: const ValueKey('dt-tab-exceptions'),
+            icon: 'calendar-remove',
+            label: 'Day-wise Exceptions',
+            selected: _exceptionsTab,
+            onTap: () => _openTab(true),
+          ),
+        ]),
+        SizedBox(height: 14.h),
+        Expanded(
+          child: _exceptionsTab
+              ? TripExceptionsPanel(
+                  key: const ValueKey('dt-exceptions'),
+                  today: widget.today,
+                  initialDate: _date,
+                  load: widget.loadExceptions,
+                  save: widget.saveExceptions,
+                  remove: widget.removeException,
+                  // the trips follow the day chosen there, and its changes
+                  onDateChanged: (d) {
+                    _date = d;
+                    _stale = true;
+                  },
+                  onSaved: () => _stale = true,
+                )
+              : _tripsTab(),
+        ),
+      ]),
+    );
+  }
+
+  Widget _tripsTab() {
     final changes = _changeCount;
     int count(String status) => _trips.where((t) => t['status'] == status).length;
     final running = count('SCHEDULED');
     final completed = count('COMPLETED');
     final cancelled = count('CANCELLED');
-    return Container(
-      decoration: AppUI.card(),
-      padding: EdgeInsets.all(AppUI.cardPad),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        AppUI.cardHeader(
-          icon: 'calendar-tick',
-          title: 'Daily Trips',
-          subtitle: 'Each day\'s trips, made at 9 PM the evening before. Change a trip\'s vehicle or crew for that day only.',
-          trailing: [_dayBar()],
-        ),
-        SizedBox(height: 12.h),
-        _toolbar(changes),
-        SizedBox(height: 8.h),
-        Text.rich(
-          TextSpan(children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      AppUI.cardHeader(
+        icon: 'calendar-tick',
+        title: 'Daily Trips',
+        subtitle: 'Each day\'s trips, made at 9 PM the evening before. Change a trip\'s vehicle or crew for that day only.',
+        trailing: [_dayBar()],
+      ),
+      SizedBox(height: 12.h),
+      _toolbar(changes),
+      SizedBox(height: 8.h),
+      Text.rich(
+        TextSpan(children: [
+          TextSpan(
+            text: '${_trips.length} trip${_trips.length == 1 ? '' : 's'} · $running scheduled'
+                '${completed > 0 ? ' · $completed completed' : ''}${cancelled > 0 ? ' · $cancelled cancelled' : ''}',
+            style: AppUI.muted,
+          ),
+          if (changes > 0)
             TextSpan(
-              text: '${_trips.length} trip${_trips.length == 1 ? '' : 's'} · $running scheduled'
-                  '${completed > 0 ? ' · $completed completed' : ''}${cancelled > 0 ? ' · $cancelled cancelled' : ''}',
-              style: AppUI.muted,
+              text: '   ·   $changes change${changes == 1 ? '' : 's'} not saved',
+              style: AppUI.muted.copyWith(color: AppColors.goldDark, fontWeight: FontWeight.w700),
             ),
-            if (changes > 0)
-              TextSpan(
-                text: '   ·   $changes change${changes == 1 ? '' : 's'} not saved',
-                style: AppUI.muted.copyWith(color: AppColors.goldDark, fontWeight: FontWeight.w700),
-              ),
-            if (_pastDay) TextSpan(text: '   ·   A past day: a trip still scheduled can only be marked Completed.', style: AppUI.muted),
-          ]),
-        ),
-        SizedBox(height: 10.h),
-        Expanded(
-          child: Container(decoration: AppUI.card(), clipBehavior: Clip.antiAlias, child: _body()),
-        ),
-      ]),
-    );
+          if (_pastDay) TextSpan(text: '   ·   A past day: a trip still scheduled can only be marked Completed.', style: AppUI.muted),
+        ]),
+      ),
+      SizedBox(height: 10.h),
+      Expanded(
+        child: Container(decoration: AppUI.card(), clipBehavior: Clip.antiAlias, child: _body()),
+      ),
+    ]);
   }
 }

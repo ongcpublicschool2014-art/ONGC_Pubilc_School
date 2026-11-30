@@ -42,6 +42,10 @@ void main() {
   late List<String> made;
   late List<Object> boarded;
   late List<Object> replaced;
+  // the days the trips and the Day-wise Exceptions tab were loaded for, and the exceptions saved
+  late List<String> dayLoads;
+  late List<String> exceptionLoads;
+  late List<Object> exceptionsSaved;
   String? replaceRefused;
   var canMark = true;
   final riders = {
@@ -73,6 +77,9 @@ void main() {
     made = [];
     boarded = [];
     replaced = [];
+    dayLoads = [];
+    exceptionLoads = [];
+    exceptionsSaved = [];
     await t.binding.setSurfaceSize(const Size(1920, 1080));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(ScreenUtilInit(
@@ -84,7 +91,27 @@ void main() {
             height: 950,
             child: DailyTripsScreen(
               today: DateTime(2026, 11, 24),
-              loadDay: (_) async => data ?? day,
+              loadDay: (d) async {
+                dayLoads.add(d);
+                return data ?? day;
+              },
+              loadExceptions: (d) async {
+                exceptionLoads.add(d);
+                return {
+                  'exception_date': d,
+                  'editable': true,
+                  'exceptions': <Map<String, dynamic>>[],
+                  'students': [
+                    {'enrollment_id': 21, 'stuadmno': 'ADM21', 'stuname': 'CHITRA', 'stuclass': 'UKG B', 'route_id': 1, 'route_code': 'A1',
+                     'service_type': 'BOTH'},
+                  ],
+                };
+              },
+              saveExceptions: (d, rows) async {
+                exceptionsSaved = [d, rows];
+                return {'saved': rows.length, 'riders': 1};
+              },
+              removeException: (_, __) async => 0,
               loadVehicles: () async => vehicles,
               loadStaff: () async => staff,
               makeTrips: (d) async {
@@ -484,5 +511,66 @@ void main() {
     await t.tap(find.byKey(const ValueKey('dt-make')));
     await t.pumpAndSettle();
     expect(made, ['2026-11-24'], reason: 'the day shown, today');
+  });
+  testWidgets('Day-wise Exceptions is the tab on the right, on the same day; the trips follow its changes', (t) async {
+    await open(t);
+    expect(dayLoads, ['2026-11-24']);
+    final trips = t.getTopLeft(find.byKey(const ValueKey('dt-tab-trips'))).dx;
+    final exceptions = t.getTopLeft(find.byKey(const ValueKey('dt-tab-exceptions'))).dx;
+    expect(exceptions, greaterThan(trips));
+    await t.tap(find.byKey(const ValueKey('dt-tab-exceptions')));
+    await t.pumpAndSettle();
+    expect(exceptionLoads, ['2026-11-24'], reason: 'the day Daily Trips shows');
+    expect(find.text('KLM-A'), findsNothing);
+    expect(find.text('Add Exception'), findsOneWidget);
+    // another day there, and an exception saved
+    await t.tap(find.byKey(const ValueKey('te-next')));
+    await t.pumpAndSettle();
+    expect(exceptionLoads.last, '2026-11-25');
+    await t.tap(find.byKey(const ValueKey('te-add')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('te-pick-21')));
+    await t.tap(find.byKey(const ValueKey('te-reason-PARENT_PICKUP')));
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('te-save')));
+    await t.pumpAndSettle();
+    expect(exceptionsSaved, [
+      '2026-11-25',
+      [
+        {'enrollment_id': 21, 'direction': 'BOTH', 'reason': 'PARENT_PICKUP', 'remarks': ''},
+      ],
+    ]);
+    // back on the trips: that day's, loaded again
+    await t.tap(find.byKey(const ValueKey('dt-tab-trips')));
+    await t.pumpAndSettle();
+    expect(dayLoads, ['2026-11-24', '2026-11-25']);
+    expect(find.text('KLM-A'), findsOneWidget);
+    // and back again without a change there: not loaded again
+    await t.tap(find.byKey(const ValueKey('dt-tab-exceptions')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('dt-tab-trips')));
+    await t.pumpAndSettle();
+    expect(dayLoads.length, 2);
+  });
+
+  testWidgets('unsaved trip changes are asked about before Day-wise Exceptions opens', (t) async {
+    await open(t);
+    await choose(t, 'dt-veh-31-', 'BUS-40 · 40 seats');
+    expect(find.text('Save 1 Change'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('dt-tab-exceptions')));
+    await t.pumpAndSettle();
+    expect(find.text('Discard the changes?'), findsOneWidget);
+    await t.tap(find.text('Keep Editing'));
+    await t.pumpAndSettle();
+    expect(find.text('Save 1 Change'), findsOneWidget, reason: 'still on the trips, with the change');
+    expect(exceptionLoads, isEmpty);
+    await t.tap(find.byKey(const ValueKey('dt-tab-exceptions')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Discard'));
+    await t.pumpAndSettle();
+    expect(exceptionLoads, ['2026-11-24']);
+    await t.tap(find.byKey(const ValueKey('dt-tab-trips')));
+    await t.pumpAndSettle();
+    expect(find.text('Save 1 Change'), findsNothing, reason: 'the change was discarded');
   });
 }
