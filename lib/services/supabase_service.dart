@@ -84,8 +84,14 @@ class SupabaseService {
 
   // ==================== LICENSE ====================
 
+  /// Widget tests answer the licence check here instead of the server.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String licenseKey)? debugVerifyLicenseKey;
+
   /// Verify a license key against the institutionyear table
   static Future<Map<String, dynamic>> verifyLicenseKey(String licenseKey) async {
+    final fake = debugVerifyLicenseKey;
+    if (fake != null) return fake(licenseKey.trim());
     try {
       final result = await client.rpc('verify_license_key', params: {
         'p_license_key': licenseKey.trim(),

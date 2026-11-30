@@ -191,6 +191,33 @@ void main() {
     expect(find.text('The password needs at least 8 characters, with an uppercase letter, a lowercase letter and a number.'), findsOneWidget);
   });
 
+  test('staff type names', () {
+    expect(staffTypeName('TEACHING'), 'Teaching');
+    expect(staffTypeName('NON-TEACHING'), 'Non-Teaching');
+    expect(staffTypeName(null), '');
+  });
+
+  // user, 2026-11-25: "add teaching or non teaching staff"
+  testWidgets('Staff Type: shown by name in the form and the header', (t) async {
+    await open(t, const Size(1920, 1080), {...lakshmi, 'stafftype': 'TEACHING'});
+    expect(t.takeException(), isNull);
+    expect(find.text('Principal  ·  Teaching Staff  ·  Employee Code EMP001'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tr-stafftype-TEACHING')), findsOneWidget);
+  });
+
+  testWidgets('Staff Type is required', (t) async {
+    await open(t, const Size(1920, 1080), lakshmi);
+    final field = find.byKey(const ValueKey('tr-stafftype-null'));
+    expect(field, findsOneWidget, reason: 'not set yet');
+    await t.ensureVisible(field);
+    await t.tap(field);
+    await t.pumpAndSettle();
+    expect(find.text('Non-Teaching'), findsWidgets);
+    await t.tap(find.text('Non-Teaching').last);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tr-stafftype-NON-TEACHING')), findsOneWidget);
+  });
+
   testWidgets('a designation saved before the list stays shown', (t) async {
     await open(t, const Size(1920, 1080), {...lakshmi, 'designation': 'Librarian'});
     expect(find.byKey(const ValueKey('tr-designation-Librarian')), findsOneWidget);

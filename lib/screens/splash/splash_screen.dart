@@ -48,16 +48,26 @@ class _SplashScreenState extends State<SplashScreen>
     await auth.forgetSavedPassword();
     if (!mounted) return;
 
+    // A preview of the first setup, to check it on a database that is already
+    // set up: flutter run --dart-define=PREVIEW_FIRST_SETUP=true. Its screens
+    // can be walked through; Finish Setup is refused by the server there
+    // ("already set up"), so nothing changes. Off in every normal build.
+    if (const bool.fromEnvironment('PREVIEW_FIRST_SETUP')) {
+      Navigator.pushReplacementNamed(context, AppRoutes.firstSetup);
+      return;
+    }
+
     // First-run gate: on a brand-new database there is no super-admin
-    // account. Until one is created, route to the Super Admin
-    // Registration screen. Once it exists, this is skipped forever.
+    // account. Until one is created, route to the first setup (single school
+    // or trust, the school's details, its licence code -- which also
+    // activates this PC; 2026-11-25). Once it exists, this is skipped forever.
     final saExists = await SupabaseService.client
         .rpc('super_admin_exists')
         .then((v) => v == true)
         .catchError((_) => true); // on error, don't block — fall through
     if (!mounted) return;
     if (!saExists) {
-      Navigator.pushReplacementNamed(context, AppRoutes.superAdminRegistration);
+      Navigator.pushReplacementNamed(context, AppRoutes.firstSetup);
       return;
     }
 

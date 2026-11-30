@@ -321,7 +321,7 @@ class _CourseMasterPanelState extends State<_CourseMasterPanel> with AutomaticKe
   static const _stdTypeShort = {'PROMOTIONAL': 'Promotional', 'TERMINAL': 'Terminal', 'COMPLETED': 'Completed'};
   // School: fee demand level -- SECTION (each section its own fees) or
   // STANDARD (one Section / Advance Fee Demand for every section).
-  String _feeLevel = 'SECTION';
+  String _feeLevel = 'STANDARD'; // a new standard: Fee Demand By Standard (user, 2026-11-26)
   // School: the standard's division (course.div_id -> Master Data > Division).
   // Admission fills a student's division from it.
   List<Map<String, dynamic>> _divisions = [];
@@ -398,7 +398,7 @@ class _CourseMasterPanelState extends State<_CourseMasterPanel> with AutomaticKe
       _editId = null;
       _name.clear();
       _stdType = 'PROMOTIONAL';
-      _feeLevel = 'SECTION';
+      _feeLevel = 'STANDARD';
       _divId = null;
     });
   }
@@ -436,7 +436,7 @@ class _CourseMasterPanelState extends State<_CourseMasterPanel> with AutomaticKe
       _name.clear();
       _editId = null;
       _stdType = 'PROMOTIONAL';
-      _feeLevel = 'SECTION';
+      _feeLevel = 'STANDARD';
       _divId = null;
       await _load();
     } catch (e) {
@@ -544,7 +544,7 @@ class _CourseMasterPanelState extends State<_CourseMasterPanel> with AutomaticKe
                       for (final t in const ['Section', 'Standard'])
                         Align(alignment: Alignment.centerLeft, child: Text(t, style: AppUI.fieldText(context, filled: true))),
                     ],
-                    onChanged: (v) => setState(() => _feeLevel = v ?? 'SECTION'),
+                    onChanged: (v) => setState(() => _feeLevel = v ?? 'STANDARD'),
                   ),
                   SizedBox(height: 6.h),
                   Text('How Section Fee Demand and Advance Fee Demand are defined for this standard.',

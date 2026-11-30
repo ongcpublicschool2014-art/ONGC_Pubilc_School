@@ -1,41 +1,49 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../utils/app_theme.dart';
 import 'app_icon.dart';
 import 'app_ui.dart';
 
-/// The sign-in screen's background for the other first-run screens (Activate
-/// This PC, Set Up Super Admin): dark teal, a teal glow behind the card, a
-/// marigold glow bottom-left, and the FIT School brand top-left. [child] is
-/// centred and scrolls when the window is short.
+/// The school painting under a light wash, as on the splash and sign-in
+/// (user, 2026-11-25: "background not matched" -- the first-run screens were
+/// dark teal). [wash] = how much of the paper colour lies over the picture.
+class SchoolPainting extends StatelessWidget {
+  final double wash;
+  const SchoolPainting({super.key, this.wash = 0.5});
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: Stack(fit: StackFit.expand, children: [
+          Image.asset(
+            'assets/images/login_bg.jpg',
+            fit: BoxFit.cover,
+            alignment: const Alignment(0, 0.3),
+            errorBuilder: (_, __, ___) => const ColoredBox(color: AppColors.loginBg),
+          ),
+          ColoredBox(color: AppColors.loginBg.withValues(alpha: wash)),
+        ]),
+      );
+}
+
+/// The background of the first-run screens before sign-in (Set Up FIT School,
+/// Activate This PC): the school painting as on the sign-in screen, and the
+/// FIT School brand top-left. [child] is centred and scrolls when the window
+/// is short.
 class PeacockBackdrop extends StatelessWidget {
   final Widget child;
   const PeacockBackdrop({super.key, required this.child});
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    final glowD = math.min(size.width, size.height) * 1.1;
     return Scaffold(
-      backgroundColor: AppColors.sideBg,
+      backgroundColor: AppColors.loginBg,
       body: Stack(fit: StackFit.expand, children: [
-        Positioned(
-          left: (size.width - glowD) / 2,
-          top: (size.height - glowD) / 2,
-          child: _glow(glowD, AppColors.primary, 0.35),
-        ),
-        Positioned(
-          left: -size.height * 0.4,
-          bottom: -size.height * 0.4,
-          child: _glow(size.height * 0.9, AppColors.gold, 0.16),
-        ),
+        const SchoolPainting(),
         SafeArea(
           child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(28, 22, 28, 0),
-              child: Row(children: [const PeacockBrand(), const Spacer()]),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(28, 22, 28, 0),
+              child: Row(children: [PeacockBrand(), Spacer()]),
             ),
             Expanded(
               child: Center(
@@ -50,17 +58,6 @@ class PeacockBackdrop extends StatelessWidget {
       ]),
     );
   }
-
-  static Widget _glow(double d, Color color, double alpha) => IgnorePointer(
-        child: Container(
-          width: d,
-          height: d,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(colors: [color.withValues(alpha: alpha), color.withValues(alpha: 0)]),
-          ),
-        ),
-      );
 }
 
 /// Logo on a cream plate with a marigold ring, and "FIT School".
@@ -75,7 +72,7 @@ class PeacockBrand extends StatelessWidget {
           height: logo,
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: AppColors.onPrimary,
+            color: Colors.white,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.gold, width: 2),
           ),
@@ -84,8 +81,8 @@ class PeacockBrand extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Text.rich(TextSpan(children: [
-          TextSpan(text: 'FIT ', style: AppFonts.heading(size: 20, color: AppColors.onPrimary)),
-          TextSpan(text: 'School', style: AppFonts.heading(size: 20, color: AppColors.gold)),
+          TextSpan(text: 'FIT ', style: AppFonts.heading(size: 20, weight: FontWeight.w700, color: AppColors.primaryDark)),
+          TextSpan(text: 'School', style: AppFonts.heading(size: 20, weight: FontWeight.w700, color: AppColors.goldDark)),
         ])),
       ]);
 }
@@ -115,7 +112,7 @@ class PeacockCard extends StatelessWidget {
         width: width,
         clipBehavior: Clip.antiAlias,
         decoration: AppUI.card().copyWith(
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.30), blurRadius: 40, offset: const Offset(0, 18))],
+          boxShadow: [BoxShadow(color: AppColors.primaryDark.withValues(alpha: 0.18), blurRadius: 40, spreadRadius: -6, offset: const Offset(0, 18))],
         ),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Container(height: 5, color: AppColors.gold),

@@ -6,7 +6,7 @@ import '../screens/auth/login_screen.dart';
 import '../screens/auth/register_screen.dart';
 import '../screens/auth/forgot_password_screen.dart';
 import '../screens/auth/device_activation_screen.dart';
-import '../screens/auth/super_admin_registration_screen.dart';
+import '../screens/auth/first_setup_screen.dart';
 import '../screens/dashboard/dashboard_screen.dart';
 import '../screens/superadmin/super_admin_dashboard.dart';
 
@@ -18,7 +18,8 @@ class AppRoutes {
   static const String register = '/register';
   static const String forgotPassword = '/forgot-password';
   static const String deviceActivation = '/device-activation';
-  static const String superAdminRegistration = '/super-admin-registration';
+  /// The first launch on a new database (no office account yet).
+  static const String firstSetup = '/first-setup';
   static const String dashboard = '/dashboard';
   static const String superAdminDashboard = '/super-admin-dashboard';
 
@@ -30,7 +31,7 @@ class AppRoutes {
         register: (context) => const RegisterScreen(),
         forgotPassword: (context) => const ForgotPasswordScreen(),
         deviceActivation: (context) => const DeviceActivationScreen(),
-        superAdminRegistration: (context) => const SuperAdminRegistrationScreen(),
+        firstSetup: (context) => const FirstSetupScreen(),
         dashboard: (context) => const DashboardScreen(),
         superAdminDashboard: (context) => const SuperAdminDashboard(),
       };

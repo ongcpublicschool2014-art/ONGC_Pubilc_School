@@ -832,17 +832,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       // (Dashboard) and to any section holding a single item:
                       // wrapping one item in a collapsible group of the same
                       // name just makes the user expand "Reports" to reach
-                      // "Reports".
-                      SizedBox(height: 4.h),
+                      // "Reports". Same 7px rhythm as every other row.
+                      if (s == 0) SizedBox(height: 4.h),
                       for (final idx in groupedIndices[orderedSections[s]]!)
                         _buildNavTile(context, idx, collapsed),
-                      SizedBox(height: 4.h),
+                    ] else if (_expandedSections.contains(orderedSections[s])) ...[
+                      // An open group sits in a card tray: its header on top,
+                      // its items (indented, smaller) below, so it reads as one
+                      // unit on the pale menu.
+                      Container(
+                        margin: EdgeInsets.only(bottom: 7.h),
+                        padding: EdgeInsets.only(bottom: 6.h),
+                        decoration: BoxDecoration(
+                          color: AppColors.menuTrayBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.menuTrayLine),
+                          boxShadow: _trayShadow,
+                        ),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          _buildSectionHeader(context, orderedSections[s], inTray: true),
+                          SizedBox(height: 6.h),
+                          Padding(
+                            padding: EdgeInsets.only(right: 6.w),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              ..._sectionTiles(context, orderedSections[s], groupedIndices[orderedSections[s]]!),
+                            ]),
+                          ),
+                        ]),
+                      ),
                     ] else ...[
-                      // Collapsible group: header toggles its items. Items render
-                      // as indented, smaller sub-tiles so they read as children.
+                      // A closed group: just its header; tapping opens it.
                       _buildSectionHeader(context, orderedSections[s]),
-                      if (_expandedSections.contains(orderedSections[s]))
-                        ..._sectionTiles(context, orderedSections[s], groupedIndices[orderedSections[s]]!),
                     ],
                   ],
                   SizedBox(height: 16.h),
@@ -941,7 +961,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Collapsible section header (Admin / Admission / Students / Fees / General).
   /// Tapping toggles the group's items. Highlights when it holds the active
   /// page but is collapsed, so the user still sees where they are.
-  Widget _buildSectionHeader(BuildContext context, String section) {
+  Widget _buildSectionHeader(BuildContext context, String section, {bool inTray = false}) {
     final meta = kSectionMeta[section];
     final icon = meta != null ? meta[0] : 'category';
     final label = meta != null ? meta[1] : section;
@@ -950,11 +970,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // The group holding the open page stays highlighted, open or closed.
     final highlight = containsSelected;
     return Padding(
-      padding: EdgeInsets.only(bottom: 7.h),
-      child: Material(
+      padding: EdgeInsets.only(bottom: inTray ? 0 : 7.h),
+      child: _MenuHover(builder: (hovered) => Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
+          hoverColor: Colors.transparent,
           onTap: () => setState(() {
             if (expanded) {
               _expandedSections.remove(section);
@@ -966,22 +987,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
             }
           }),
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
-            decoration: BoxDecoration(
-              // The group holding the active page (while closed) is the
-              // cream active item with a gold edge; an open group a faint tint.
-              color: highlight
-                  ? AppColors.menuActiveBg
-                  : (expanded ? AppColors.menuOpenBg : Colors.transparent),
-              border: highlight ? const Border(left: BorderSide(color: AppColors.menuActiveEdge, width: 3)) : null,
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: highlight ? _activeShadow : null,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 7.h),
+            // The group holding the active page is the teal pill with a
+            // marigold edge; under the mouse a row lifts onto a card.
+            decoration: _menuRowDecoration(
+              active: highlight,
+              hovered: hovered,
+              hoverBg: inTray ? AppColors.menuOpenBg : AppColors.menuHoverBg,
             ),
             child: Row(
               children: [
-                AppIcon.linear(icon, size: 20.sp, color: highlight ? AppColors.menuActiveText : AppColors.menuText),
-                SizedBox(width: 12.w),
+                _MenuIconTile(
+                  icon: icon,
+                  tone: AppColors.menuTone(section),
+                  size: 30.w,
+                  iconSize: _menuIconSize(context),
+                  active: highlight,
+                  hovered: hovered,
+                ),
+                SizedBox(width: 10.w),
                 // One line: a long group name ("Transfer Certificate") shrinks a
                 // little rather than wrapping and growing into its neighbours.
                 Expanded(
@@ -1015,9 +1041,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
+
+  /// Icon size inside a top-level row's tile.
+  double _menuIconSize(BuildContext context) =>
+      (MediaQuery.of(context).size.width <= 1366 ? 18.sp : 20.sp) - 2;
+
+  /// A menu row's background: the teal pill (teal -> deep teal, marigold left
+  /// edge, soft glow) when it holds the open page, a lifted card under the
+  /// mouse, otherwise nothing.
+  BoxDecoration _menuRowDecoration({
+    required bool active,
+    required bool hovered,
+    Color hoverBg = AppColors.menuHoverBg,
+    bool edge = true,
+    double radius = 10,
+  }) =>
+      BoxDecoration(
+        gradient: active
+            ? const LinearGradient(colors: [AppColors.menuActiveBg, AppColors.menuActiveBgEnd])
+            : null,
+        color: active ? null : (hovered ? hoverBg : Colors.transparent),
+        border: active && edge ? const Border(left: BorderSide(color: AppColors.menuActiveEdge, width: 3)) : null,
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: active ? _activeShadow : (hovered && hoverBg == AppColors.menuHoverBg ? _hoverShadow : null),
+      );
 
   /// An open section's items. Those sharing an [AppNavItem.group] sit under
   /// a small collapsible heading (Reports > Collection > Daily Collection), at
@@ -1064,11 +1114,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _navRail(false),
           SizedBox(width: 2.w),
           Expanded(
-            child: Material(
+            child: _MenuHover(builder: (hovered) => Material(
               color: Colors.transparent,
               child: InkWell(
                 key: ValueKey('nav-group-$key'),
                 canRequestFocus: false,
+                hoverColor: Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
                 onTap: () => setState(() {
                   if (open) {
@@ -1079,10 +1130,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     _openGroups.add(key);
                   }
                 }),
-                child: Container(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
                   padding: EdgeInsets.symmetric(horizontal: 7.w, vertical: 6.h),
                   decoration: BoxDecoration(
-                    color: holdsPage && !open ? AppColors.menuSubActiveBg : Colors.transparent,
+                    color: holdsPage && !open
+                        ? AppColors.menuSubActiveBg
+                        : (hovered ? AppColors.menuOpenBg : Colors.transparent),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(children: [
@@ -1112,16 +1166,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ]),
                 ),
               ),
-            ),
+            )),
           ),
         ]),
       ),
     );
   }
 
-  /// Soft lift under the active (cream) menu item.
+  /// Teal glow under the active menu item.
   static final List<BoxShadow> _activeShadow = [
-    BoxShadow(color: AppColors.primary.withValues(alpha: 0.14), blurRadius: 10, offset: const Offset(0, 3)),
+    BoxShadow(color: AppColors.primary.withValues(alpha: 0.30), blurRadius: 14, offset: const Offset(0, 5)),
+  ];
+
+  /// Soft lift under a menu row while the mouse is on it.
+  static final List<BoxShadow> _hoverShadow = [
+    BoxShadow(color: AppColors.primaryDark.withValues(alpha: 0.10), blurRadius: 12, offset: const Offset(0, 4)),
+  ];
+
+  /// The card tray an open menu group sits in.
+  static final List<BoxShadow> _trayShadow = [
+    BoxShadow(color: AppColors.primaryDark.withValues(alpha: 0.07), blurRadius: 16, offset: const Offset(0, 6)),
   ];
 
   /// Timeline rail for a sub-menu item — a continuous vertical line with a blue
@@ -1177,20 +1241,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // shrink it, and dim it so it reads as a sub-menu, not a top-level menu.
     final sub = inSection && !collapsed;
 
-    // An active top-level item is a teal pill with a marigold edge; an
-    // active sub-item is teal text on a soft teal tint.
-    final selectedBg = sub ? AppColors.menuSubActiveBg : AppColors.menuActiveBg;
+    // An active item is a teal pill (a top-level one with a marigold edge),
+    // with light text and icon.
     final selectedFg = sub ? AppColors.menuSubActive : AppColors.menuActiveText;
     final unselectedFg = sub ? AppColors.menuSubText : AppColors.menuText;
 
     final iconSize = (MediaQuery.of(context).size.width <= 1366 ? 18.sp : 20.sp) - (sub ? 3 : 0);
 
-    final content = Builder(builder: (tileCtx) => Material(
+    final content = _MenuHover(builder: (hovered) => Builder(builder: (tileCtx) => Material(
             color: Colors.transparent,
             child: InkWell(
               // Mouse-only: never take keyboard focus, so Tab in a form never
               // lands on a nav item.
               canRequestFocus: false,
+              hoverColor: Colors.transparent,
               onTap: () {
                 // Icon-only sidebar: a menu with sub-items opens them in a
                 // pop-out beside the icon instead of an accordion.
@@ -1212,38 +1276,52 @@ class _DashboardScreenState extends State<DashboardScreen> {
               borderRadius: BorderRadius.circular(10),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
                 padding: EdgeInsets.symmetric(
                   // Fixed inside the 78px rail (see hPad note) so it never overflows.
                   horizontal: collapsed ? 8.0 : (sub ? 7.w : 10.w),
                   vertical: sub ? 6.h : 7.h,
                 ),
-                decoration: BoxDecoration(
-                  color: isSelected ? selectedBg : Colors.transparent,
-                  border: isSelected && !sub ? const Border(left: BorderSide(color: AppColors.menuActiveEdge, width: 3)) : null,
-                  borderRadius: BorderRadius.circular(sub ? 8 : 10),
-                  boxShadow: isSelected && !sub ? _activeShadow : null,
+                // Teal pill when open, a lifted card under the mouse; a
+                // sub-item (inside a group's card tray) tints instead.
+                decoration: _menuRowDecoration(
+                  active: isSelected,
+                  hovered: hovered,
+                  hoverBg: sub ? AppColors.menuOpenBg : AppColors.menuHoverBg,
+                  edge: !sub,
+                  radius: sub ? 8 : 10,
                 ),
                 child: Row(
                   children: [
-                    // Rounded icon chip (mockup style). Sub-items get a smaller,
-                    // borderless chip so they read as children.
-                    Container(
-                      // Fixed size when collapsed so the icon chip + padding
-                      // always fit the fixed 78px rail (avoids a RenderFlex overflow).
-                      width: collapsed ? 36.0 : (sub ? 25.w : 30.w),
-                      height: collapsed ? 36.0 : (sub ? 25.w : 30.w),
-                      alignment: Alignment.center,
-                      // Plain icons, no chip
-                      child: AppIcon(
-                        item.unselectedIcon ?? item.icon,
-                        style: AppIconStyle.linear,
-                        color: isSelected ? selectedFg : unselectedFg,
-                        size: iconSize,
+                    if (sub)
+                      // Sub-items keep a plain icon so they read as children.
+                      SizedBox(
+                        width: 25.w,
+                        height: 25.w,
+                        child: Center(
+                          child: AppIcon(
+                            item.unselectedIcon ?? item.icon,
+                            style: AppIconStyle.linear,
+                            color: isSelected ? selectedFg : unselectedFg,
+                            size: iconSize,
+                          ),
+                        ),
+                      )
+                    else
+                      // Top-level rows: the group's coloured icon tile. Fixed
+                      // size when collapsed so tile + padding always fit the
+                      // 78px rail (avoids a RenderFlex overflow).
+                      _MenuIconTile(
+                        icon: item.unselectedIcon ?? item.icon,
+                        tone: AppColors.menuTone(item.section),
+                        size: collapsed ? 36.0 : 30.w,
+                        iconSize: collapsed ? 20.0 : _menuIconSize(context),
+                        active: isSelected,
+                        hovered: hovered,
                       ),
-                    ),
                     if (!collapsed) ...[
-                      // Labels start where the group headers' do (14 + 20 + 12).
-                      SizedBox(width: sub ? 8.w : 6.w),
+                      // Labels start where the group headers' do (10 + 30 + 10).
+                      SizedBox(width: sub ? 8.w : 10.w),
                       // A long name shrinks a little to fit rather than end in "...".
                       Expanded(
                         child: FittedBox(
@@ -1287,7 +1365,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
             ),
-          ));
+          )));
     final tile = Padding(
       padding: EdgeInsets.only(bottom: sub ? 3.h : 7.h, left: sub ? 2.w : 0),
       child: sub
@@ -1413,6 +1491,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 color: Colors.transparent,
                 child: InkWell(
                   canRequestFocus: false,
+                  hoverColor: AppColors.menuOpenBg,
                   onTap: () {
                     setState(() {
                       _selectedNavIndex = parentIndex;
@@ -2043,6 +2122,75 @@ class _DashedLinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DashedLinePainter oldDelegate) => oldDelegate.color != color;
+}
+
+/// Tells a menu row whether the mouse is on it, so the row can lift onto a
+/// card. Kept per row: hovering never rebuilds the whole dashboard.
+class _MenuHover extends StatefulWidget {
+  final Widget Function(bool hovered) builder;
+  const _MenuHover({required this.builder});
+
+  @override
+  State<_MenuHover> createState() => _MenuHoverState();
+}
+
+class _MenuHoverState extends State<_MenuHover> {
+  bool _on = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+        onEnter: (_) => setState(() => _on = true),
+        onExit: (_) => setState(() => _on = false),
+        child: widget.builder(_on),
+      );
+}
+
+/// The coloured icon tile in front of a top-level menu row: a soft tile in
+/// the group's colour, filled solid under the mouse, and a light glassy
+/// tile on the teal pill of the open page.
+class _MenuIconTile extends StatelessWidget {
+  final String icon;
+  final Color tone;
+  final double size;
+  final double iconSize;
+  final bool active;
+  final bool hovered;
+
+  const _MenuIconTile({
+    required this.icon,
+    required this.tone,
+    required this.size,
+    required this.iconSize,
+    required this.active,
+    required this.hovered,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final filled = active || hovered;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: active
+            ? AppColors.onPrimary.withValues(alpha: 0.16)
+            : (hovered ? tone : tone.withValues(alpha: 0.12)),
+        borderRadius: BorderRadius.circular(size * 0.3),
+        border: Border.all(
+          color: active ? AppColors.onPrimary.withValues(alpha: 0.28) : tone.withValues(alpha: hovered ? 0 : 0.18),
+        ),
+      ),
+      child: AppIcon(
+        icon,
+        style: AppIconStyle.linear,
+        size: iconSize,
+        color: filled ? AppColors.onPrimary : tone,
+      ),
+    );
+  }
 }
 
 /// The dashed tree line in the sidebar that links a group's sub-items.

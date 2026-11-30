@@ -10,6 +10,7 @@ import 'utils/app_token_http_client.dart';
 import 'utils/app_theme.dart';
 import 'utils/app_routes.dart';
 import 'utils/auth_provider.dart';
+import 'widgets/dialog_guard.dart';
 import 'widgets/maintenance_gate.dart';
 
 void main() async {
@@ -70,6 +71,8 @@ class SchoolAdminApp extends StatelessWidget {
           scrollBehavior: const _AppScrollBehavior(),
           initialRoute: AppRoutes.splash,
           routes: AppRoutes.routes,
+          // popups stay open on a click outside them (see DialogGuard)
+          navigatorObservers: [DialogGuard.instance],
           // _FitToWindow first, so everything below (ScreenUtil, the compact
           // tier, every screen and dialog) sees the scaled-up window size.
           builder: (context, child) => _FitToWindow(

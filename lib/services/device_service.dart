@@ -118,18 +118,26 @@ class DeviceService {
       final map = Map<String, dynamic>.from(result as Map);
       final insId = map['ins_id'] as int?;
       final isSuperAdmin = map['is_super_admin'] == true;
-      await _storage.write(key: _kMachineName, value: machineName);
-      if (isSuperAdmin) {
-        await _storage.write(key: _kIsSuperAdmin, value: 'true');
-        await _storage.delete(key: _kBoundInsId);
-      } else {
-        await _storage.write(key: _kBoundInsId, value: '$insId');
-        await _storage.delete(key: _kIsSuperAdmin);
-      }
+      await rememberActivation(insId: isSuperAdmin ? null : insId, machineName: machineName);
       return (ok: true, error: null, insId: insId, isSuperAdmin: isSuperAdmin);
     } catch (e) {
       final msg = e.toString().replaceFirst(RegExp(r'^.*?:\s*'), '');
       return (ok: false, error: msg, insId: null, isSuperAdmin: false);
+    }
+  }
+
+  /// Keeps on this PC what the server activated it for: a school ([insId]) or
+  /// the office ([insId] null = the Super Admin PC). Used after a PC code
+  /// (activate) and after the first setup, which activates its own PC with
+  /// the licence code (setup_first_school, 2026-11-25).
+  static Future<void> rememberActivation({int? insId, String? machineName}) async {
+    await _storage.write(key: _kMachineName, value: machineName ?? await getMachineName());
+    if (insId == null) {
+      await _storage.write(key: _kIsSuperAdmin, value: 'true');
+      await _storage.delete(key: _kBoundInsId);
+    } else {
+      await _storage.write(key: _kBoundInsId, value: '$insId');
+      await _storage.delete(key: _kIsSuperAdmin);
     }
   }
 
