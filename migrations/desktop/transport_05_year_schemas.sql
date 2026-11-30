@@ -401,8 +401,10 @@ BEGIN
     SELECT t.inst_id, 'ETA_ALERT', ch.channel, t.trip_id, d.stop_id, tsd.student_id, c.contact_id,
            CASE ch.channel WHEN 'PUSH' THEN c.fcm_token ELSE c.mobile END,
            tpl.template_id,
-           replace(replace(replace(tpl.body,
+           -- the fields transport_core._template_fields('ETA_ALERT') offers (file 02)
+           replace(replace(replace(replace(tpl.body,
                    '{vehicle_code}', v.vehicle_code),
+                   '{vehicle_no}',   COALESCE(v.registration_no, '')),
                    '{stop_name}',    s.stop_name),
                    '{eta_min}',      GREATEST(1, ceil(EXTRACT(EPOCH FROM (d.eta_at - now()))/60))::int::text)
       FROM due d
@@ -414,7 +416,7 @@ BEGIN
       JOIN tr_notify_contact c ON c.student_id = tsd.student_id AND c.is_active
       CROSS JOIN LATERAL (VALUES ('SMS', c.notify_sms), ('WHATSAPP', c.notify_whatsapp),
                                  ('PUSH', c.notify_push AND c.fcm_token IS NOT NULL)) ch(channel, wanted)
-      JOIN tr_notification_template tpl
+      JOIN public.tr_notification_template tpl   -- a master since transport_30
            ON tpl.inst_id = t.inst_id AND tpl.event_code = 'ETA_ALERT'
           AND tpl.channel = ch.channel AND tpl.language_code = c.language_code AND tpl.is_active
      WHERE ch.wanted

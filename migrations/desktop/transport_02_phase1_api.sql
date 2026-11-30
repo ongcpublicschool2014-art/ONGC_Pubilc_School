@@ -5,8 +5,8 @@
 --
 --  Where things live:
 --    public          the masters (tr_settings, tr_route, tr_stage, tr_stop,
---                    tr_vendor, tr_vehicle*, tr_gps_device, tr_staff*),
---                    shared by all years
+--                    tr_vendor, tr_vehicle*, tr_gps_device, tr_staff*,
+--                    tr_notification_template), shared by all years
 --    transport<yyyy><yyyy> one schema per academic year (2026-2027 -> transport20262027)
 --                    with the year's records, e.g. tr_stage_fee, tr_trip_schedule
 --    transport_core  these functions
@@ -255,6 +255,15 @@ BEGIN
     parents := '{"schedule_id":["","tr_trip_schedule","schedule_id","schedule"],"staff_id":["public","tr_staff","staff_id","staff member"]}';
     del := 'hard';
     ord := 't.schedule_id, CASE t.duty_role WHEN ''DRIVER'' THEN 1 WHEN ''CONDUCTOR'' THEN 2 WHEN ''ATTENDER'' THEN 3 ELSE 4 END, t.effective_from DESC, t.duty_id';
+  WHEN 'notification_template' THEN
+    -- a master since transport_30: the text of one alert (event) for one
+    -- channel and language, with its {fields} (_template_fields). The
+    -- Notification Templates screen; checked in save.
+    tbl := 'tr_notification_template'; pk := 'template_id'; noun := 'notification template'; menus := ARRAY['Notification Templates'];
+    cols := ARRAY['event_code','channel','language_code','dlt_template_id','body','is_active'];
+    req := '{"event_code":"alert","channel":"channel","language_code":"language","body":"message text"}';
+    upper_cols := ARRAY['event_code','channel']; del := 'hard';
+    ord := 't.event_code, t.channel, t.language_code';
   ELSE
     RAISE EXCEPTION 'Unknown transport record type.';
   END CASE;
@@ -268,6 +277,28 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
   SELECT CASE p_entity
     WHEN 'stage_fee' THEN format('t.route_id IN (SELECT own.route_id FROM public.tr_route own WHERE own.inst_id = %s)', p_param)
     ELSE format('t.inst_id = %s', p_param)
+  END
+$$;
+
+-- The {fields} an alert's text may use: what the code that queues that
+-- alert fills in (fn_queue_eta_alerts for ETA_ALERT, transport_05). The
+-- Notification Templates screen offers the same lists
+-- (lib/screens/transport/notification_templates_screen.dart, kTrAlerts).
+CREATE OR REPLACE FUNCTION transport_core._template_fields(p_event text)
+RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE p_event
+    WHEN 'ETA_ALERT'       THEN ARRAY['vehicle_code','vehicle_no','stop_name','eta_min']
+    WHEN 'TRIP_STARTED'    THEN ARRAY['vehicle_code','vehicle_no','route_name','time']
+    WHEN 'BOARDED'         THEN ARRAY['student_name','vehicle_code','vehicle_no','stop_name','time']
+    WHEN 'NOT_BOARDED'     THEN ARRAY['student_name','vehicle_code','stop_name','trip_date']
+    WHEN 'DROPPED'         THEN ARRAY['student_name','vehicle_code','stop_name','time']
+    WHEN 'REACHED_SCHOOL'  THEN ARRAY['student_name','vehicle_code','time']
+    WHEN 'DELAY'           THEN ARRAY['vehicle_code','vehicle_no','route_name','delay_min']
+    WHEN 'TRIP_CANCELLED'  THEN ARRAY['vehicle_code','route_name','trip_date','reason']
+    WHEN 'VEHICLE_CHANGED' THEN ARRAY['old_vehicle','vehicle_code','vehicle_no','route_name','trip_date','driver_name','driver_mobile']
+    WHEN 'SOS'             THEN ARRAY['vehicle_code','vehicle_no','route_name','driver_name','driver_mobile','location','time']
+    WHEN 'DOC_EXPIRY'      THEN ARRAY['name','document','expiry_date']
+    ELSE '{}'::text[]
   END
 $$;
 
@@ -326,6 +357,10 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
     WHEN 'tr_staff_enrollment_status_check' THEN 'Choose the status: Active, Suspended, Cancelled or Completed.'
     WHEN 'tr_vehicle_service_service_type_check' THEN 'Choose the service type: Periodic, Repair, Tyre, Battery, Accident or Other.'
     WHEN 'fk_service_year'   THEN 'The academic year of this service record was not found.'
+    WHEN 'uq_template'       THEN 'This alert already has a text for that channel and language.'
+    WHEN 'tr_notification_template_event_code_check' THEN 'Choose the alert.'
+    WHEN 'tr_notification_template_channel_check' THEN 'Choose the channel: SMS, WhatsApp, Push or Email.'
+    WHEN 'ck_template_language' THEN 'Choose the language.'
     ELSE 'This ' || p_noun || ' could not be saved. Please check the values entered.'
   END
 $$;
@@ -1412,6 +1447,46 @@ BEGIN
     END IF;
   END IF;
 
+  -- A notification template (the Notification Templates screen): the
+  -- language in small letters; the text uses only the {fields} its alert
+  -- fills (_template_fields), in at most 1000 characters (WhatsApp takes
+  -- 1024); an SMS that is on needs its DLT template ID (in India an SMS
+  -- whose text is not registered on DLT is not delivered).
+  IF p_entity = 'notification_template' THEN
+    IF cardinality(transport_core._template_fields(v_eff->>'event_code')) = 0 THEN
+      RAISE EXCEPTION 'Choose the alert.';
+    END IF;
+    IF v_row->>'language_code' IS NOT NULL THEN
+      v_row := v_row || jsonb_build_object('language_code', lower(v_row->>'language_code'));
+      v_eff := v_eff || jsonb_build_object('language_code', lower(v_row->>'language_code'));
+      IF v_row->>'language_code' !~ '^[a-z]{2}$' THEN RAISE EXCEPTION 'Choose the language.'; END IF;
+    END IF;
+    IF v_row->>'dlt_template_id' IS NOT NULL THEN
+      x := regexp_replace(v_row->>'dlt_template_id', '\s', '', 'g');
+      IF x !~ '^[0-9]{10,30}$' THEN
+        RAISE EXCEPTION 'The DLT template ID is the number DLT gave this text (digits only).';
+      END IF;
+      v_row := v_row || jsonb_build_object('dlt_template_id', x);
+      v_eff := v_eff || jsonb_build_object('dlt_template_id', x);
+    END IF;
+    IF length(v_eff->>'body') > 1000 THEN
+      RAISE EXCEPTION 'The text is too long: % characters (at most 1000).', length(v_eff->>'body');
+    END IF;
+    IF regexp_replace(v_eff->>'body', '\{[^{}]*\}', '', 'g') ~ '[{}]' THEN
+      RAISE EXCEPTION 'A { or } in the text is not closed. A field is written like {vehicle_code}.';
+    END IF;
+    SELECT string_agg(DISTINCT '{' || m[1] || '}', ', ') INTO v_code
+      FROM regexp_matches(v_eff->>'body', '\{([^{}]*)\}', 'g') m
+     WHERE NOT (m[1] = ANY (transport_core._template_fields(v_eff->>'event_code')));
+    IF v_code IS NOT NULL THEN
+      RAISE EXCEPTION 'The text uses %, which this alert cannot fill. It can use: %.', v_code,
+        (SELECT string_agg('{' || f || '}', ', ') FROM unnest(transport_core._template_fields(v_eff->>'event_code')) f);
+    END IF;
+    IF v_eff->>'channel' = 'SMS' AND COALESCE((v_eff->>'is_active')::boolean, true) AND v_eff->>'dlt_template_id' IS NULL THEN
+      RAISE EXCEPTION 'Enter the DLT template ID: an SMS is delivered only when its text is registered on DLT. Or switch this SMS off for now.';
+    END IF;
+  END IF;
+
   IF v_id IS NULL THEN
     SELECT string_agg(format('%I', j), ', '), string_agg(format('r.%I', j), ', ')
       INTO v_list, v_sel FROM jsonb_object_keys(v_row) j;
@@ -2362,6 +2437,272 @@ BEGIN
   RETURN v_n;
 END $$;
 
+-- ---------------------------------------------------------------------
+-- Day-wise Exceptions (tr_student_trip_exception, the Daily Trips screen's
+-- second tab; its menu, Daily Trips, gives access): a student who will not
+-- travel on a day, as the parents told the
+-- school beforehand: ABSENT (not coming), PARENT_PICKUP (the parents bring
+-- or take the child), or OTHER (not on the bus that day; the remarks say
+-- why), for the pickup, the drop or both ways. The student's places on the
+-- day's trips show it: ABSENT or PARENT_PICKUP (OTHER as ABSENT), with no
+-- mark_method (told beforehand, not marked on the bus; the Riders window
+-- shows "Told before"). Trips made later take it from the table
+-- (fn_sync_trip_riders); trips already made follow every change here
+-- (_exception_apply).
+-- ---------------------------------------------------------------------
+
+-- A student's places on the trips of a day brought in line with their
+-- exceptions of that day: a place no one marked (mark_method empty) and not
+-- boarded becomes ABSENT or PARENT_PICKUP where an exception covers the
+-- trip's way, and EXPECTED again where none does any more (an exception
+-- deleted or narrowed). A place someone marked stays as marked. The trips'
+-- expected students, and each stop's, are counted again. Returns how many
+-- places changed.
+CREATE OR REPLACE FUNCTION transport_core._exception_apply(p_sch text, p_enrollment bigint, p_date date)
+RETURNS integer LANGUAGE plpgsql
+SET search_path TO 'pg_catalog', 'public' AS $$
+DECLARE v_trips bigint[]; v_n integer;
+BEGIN
+  IF to_regclass(format('%I.tr_trip_student', p_sch)) IS NULL THEN RETURN 0; END IF;
+  EXECUTE format($q$
+    WITH want AS (
+      SELECT ts.trip_id,
+             COALESCE((SELECT CASE WHEN x.reason = 'PARENT_PICKUP' THEN 'PARENT_PICKUP' ELSE 'ABSENT' END
+                         FROM %1$I.tr_student_trip_exception x
+                        WHERE x.enrollment_id = ts.enrollment_id AND x.exception_date = t.trip_date
+                          AND x.direction IN (t.direction, 'BOTH')
+                        ORDER BY x.direction = t.direction DESC LIMIT 1), 'EXPECTED') AS status
+        FROM %1$I.tr_trip_student ts JOIN %1$I.tr_trip t ON t.trip_id = ts.trip_id
+       WHERE ts.enrollment_id = $1 AND t.trip_date = $2
+         AND ts.mark_method IS NULL AND ts.status IN ('EXPECTED', 'ABSENT', 'PARENT_PICKUP')
+    ), done AS (
+      UPDATE %1$I.tr_trip_student ts SET status = w.status
+        FROM want w
+       WHERE ts.trip_id = w.trip_id AND ts.enrollment_id = $1 AND ts.status IS DISTINCT FROM w.status
+      RETURNING ts.trip_id
+    )
+    SELECT array_agg(DISTINCT trip_id), count(*) FROM done $q$, p_sch)
+    INTO v_trips, v_n USING p_enrollment, p_date;
+  IF v_n > 0 THEN
+    EXECUTE format($q$
+      UPDATE %1$I.tr_trip_stop ts
+         SET expected_students = c.cnt
+        FROM (SELECT s.trip_id, s.stop_id, NULLIF((SELECT count(*) FROM %1$I.tr_trip_student x
+                                                    WHERE x.trip_id = s.trip_id AND x.stop_id = s.stop_id AND x.status = 'EXPECTED'), 0)::smallint AS cnt
+                FROM %1$I.tr_trip_stop s WHERE s.trip_id = ANY ($1)) c
+       WHERE ts.trip_id = c.trip_id AND ts.stop_id = c.stop_id AND ts.expected_students IS DISTINCT FROM c.cnt $q$, p_sch)
+      USING v_trips;
+    EXECUTE format($q$
+      UPDATE %1$I.tr_trip t
+         SET planned_students = c.cnt
+        FROM (SELECT t2.trip_id, (SELECT count(*) FROM %1$I.tr_trip_student x
+                                   WHERE x.trip_id = t2.trip_id AND x.status = 'EXPECTED')::smallint AS cnt
+                FROM %1$I.tr_trip t2 WHERE t2.trip_id = ANY ($1)) c
+       WHERE t.trip_id = c.trip_id AND t.planned_students IS DISTINCT FROM c.cnt $q$, p_sch)
+      USING v_trips;
+  END IF;
+  RETURN v_n;
+END $$;
+
+-- The exceptions of a day, for the Day-wise Exceptions tab, each with its
+-- student, route and how the day's trips show it; and the students who
+-- travel that day (enrolled, active, the day within their dates), to add one:
+--   {"exception_date", "today", "editable",
+--    "exceptions": [{exception_id, enrollment_id, student_id, stuadmno,
+--      stuname, stuclass, route_id, route_code, service_type, direction,
+--      reason, remarks, updated_at, trips: [{trip_id, schedule_code,
+--      vehicle_code, direction, trip_status, status, mark_method}]}],
+--    "students": [{enrollment_id, student_id, stuadmno, stuname, stuclass,
+--      route_id, route_code, service_type}]}
+-- trips: the student's places on the trips of the day that way (none: the
+-- trips are not made yet); one someone marked (mark_method) shows how it was
+-- marked. editable: today or later.
+CREATE OR REPLACE FUNCTION transport_core.trip_exceptions(p_token text, p_date date)
+RETURNS jsonb LANGUAGE plpgsql
+SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
+DECLARE c record; v_sch text; v_app text; v_exc jsonb; v_stu jsonb; v_today date := transport_core._today();
+BEGIN
+  SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Daily Trips']);
+  IF p_date IS NULL THEN RAISE EXCEPTION 'Choose the day.'; END IF;
+  v_sch := transport_core._date_year(c.ins, p_date);
+  SELECT iy.iyrschema INTO v_app FROM public.institutionyear iy
+   WHERE iy.ins_id = c.ins AND transport_core.year_schema(iy.yrlabel) = v_sch ORDER BY iy.yrlabel DESC LIMIT 1;
+  IF v_app IS NULL OR to_regclass(format('%I.students', v_app)) IS NULL THEN
+    RAISE EXCEPTION 'The students of this academic year were not found.';
+  END IF;
+  EXECUTE format($q$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'exception_id', x.exception_id, 'enrollment_id', x.enrollment_id, 'student_id', e.student_id,
+             'stuadmno', s.stuadmno, 'stuname', s.stuname, 'stuclass', s.stuclass,
+             'route_id', e.route_id, 'route_code', r.route_code, 'service_type', e.service_type,
+             'direction', x.direction, 'reason', x.reason, 'remarks', x.remarks, 'updated_at', x.updated_at,
+             'trips', COALESCE((SELECT jsonb_agg(jsonb_build_object('trip_id', t.trip_id, 'schedule_code', sc.schedule_code,
+                                  'vehicle_code', v.vehicle_code, 'direction', t.direction, 'trip_status', t.status,
+                                  'status', ts.status, 'mark_method', ts.mark_method)
+                                  ORDER BY t.direction DESC, t.planned_start_at, t.trip_id)
+                                FROM %1$I.tr_trip_student ts JOIN %1$I.tr_trip t ON t.trip_id = ts.trip_id
+                                JOIN %1$I.tr_trip_schedule sc ON sc.schedule_id = t.schedule_id
+                                JOIN public.tr_vehicle v ON v.vehicle_id = t.vehicle_id
+                               WHERE ts.enrollment_id = x.enrollment_id AND t.trip_date = x.exception_date
+                                 AND (x.direction = 'BOTH' OR t.direction = x.direction)), '[]'::jsonb))
+             ORDER BY r.route_code, s.stuname, x.exception_id), '[]'::jsonb)
+      FROM %1$I.tr_student_trip_exception x
+      JOIN %1$I.tr_student_enrollment e ON e.enrollment_id = x.enrollment_id
+      LEFT JOIN %2$I.students s ON s.stu_id = e.student_id
+      LEFT JOIN public.tr_route r ON r.route_id = e.route_id
+     WHERE x.inst_id = $1 AND x.exception_date = $2 $q$, v_sch, v_app)
+    INTO v_exc USING c.ins, p_date;
+  EXECUTE format($q$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('enrollment_id', e.enrollment_id, 'student_id', e.student_id,
+             'stuadmno', s.stuadmno, 'stuname', s.stuname, 'stuclass', s.stuclass,
+             'route_id', e.route_id, 'route_code', r.route_code, 'service_type', e.service_type)
+             ORDER BY cl.cour_id NULLS LAST, cl.ordid NULLS LAST, s.stuclass, s.stuname, e.enrollment_id), '[]'::jsonb)
+      FROM %1$I.tr_student_enrollment e
+      JOIN %2$I.students s ON s.stu_id = e.student_id
+      LEFT JOIN public.class cl ON cl.cla_id = s.cla_id
+      LEFT JOIN public.tr_route r ON r.route_id = e.route_id
+     WHERE e.inst_id = $1 AND e.status = 'ACTIVE' AND $2 >= e.start_date AND (e.end_date IS NULL OR $2 <= e.end_date) $q$, v_sch, v_app)
+    INTO v_stu USING c.ins, p_date;
+  RETURN jsonb_build_object('exception_date', p_date, 'today', v_today, 'editable', p_date >= v_today,
+                            'exceptions', v_exc, 'students', v_stu);
+END $$;
+
+-- The Day-wise Exceptions tab's exceptions of one day, saved together:
+--   {"exception_date": "2026-11-28",
+--    "exceptions": [{"enrollment_id": 9 (a new one) or "exception_id": 4 and
+--                    "updated_at": "..." (as listed), "direction": "BOTH",
+--                    "reason": "ABSENT", "remarks": "..."}, ...]}
+-- Today or later only (a past day's riders are marked in Daily Trips). The
+-- student travels that day (enrolled, active, the day within the dates) and
+-- that way (a one-way student: that way, or Both); the reason is ABSENT,
+-- PARENT_PICKUP or OTHER (with remarks, at most 200 characters); one
+-- exception per student, day and way, Both being either way. A saved
+-- exception keeps its student. The day's trips follow (_exception_apply).
+-- Returns {"saved", "riders"}: the exceptions saved, and how many places on
+-- the day's trips changed.
+CREATE OR REPLACE FUNCTION transport_core.trip_exception_save(p_token text, p_row jsonb)
+RETURNS jsonb LANGUAGE plpgsql
+SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
+DECLARE c record; v_sch text; v_app text; v_date date; x jsonb; v_id bigint; v_eid bigint; v_dir text; v_reason text; v_rem text;
+  v_up timestamptz; v_svc text; v_status text; v_from date; v_to date; v_who text; v_clash text;
+  v_done bigint[] := '{}'; v_saved integer := 0; v_riders integer := 0;
+BEGIN
+  SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Daily Trips']);
+  v_date := NULLIF(p_row->>'exception_date', '')::date;
+  IF v_date IS NULL THEN RAISE EXCEPTION 'Choose the day.'; END IF;
+  IF v_date < transport_core._today() THEN
+    RAISE EXCEPTION 'The exceptions of a past day (%) cannot be changed. Mark its riders in Daily Trips.', to_char(v_date, 'DD-MM-YYYY');
+  END IF;
+  IF jsonb_typeof(p_row->'exceptions') IS DISTINCT FROM 'array' OR jsonb_array_length(p_row->'exceptions') = 0 THEN
+    RAISE EXCEPTION 'Nothing to save.';
+  END IF;
+  v_sch := transport_core._date_year(c.ins, v_date);
+  -- the school app's year, for the students' names in the messages
+  SELECT iy.iyrschema INTO v_app FROM public.institutionyear iy
+   WHERE iy.ins_id = c.ins AND transport_core.year_schema(iy.yrlabel) = v_sch ORDER BY iy.yrlabel DESC LIMIT 1;
+  IF v_app IS NULL OR to_regclass(format('%I.students', v_app)) IS NULL THEN v_app := NULL; END IF;
+
+  FOR x IN SELECT r FROM jsonb_array_elements(p_row->'exceptions') r LOOP
+    IF jsonb_typeof(x) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Nothing to save.'; END IF;
+    v_id := NULLIF(x->>'exception_id', '')::bigint;
+    v_dir := upper(NULLIF(btrim(x->>'direction'), ''));
+    v_reason := upper(NULLIF(btrim(x->>'reason'), ''));
+    v_rem := NULLIF(btrim(x->>'remarks'), '');
+    v_eid := NULL;
+    IF v_id IS NOT NULL THEN
+      -- a saved exception: its student and its day stay
+      EXECUTE format('SELECT x.enrollment_id, x.updated_at FROM %I.tr_student_trip_exception x
+                       WHERE x.exception_id = $1 AND x.inst_id = $2 AND x.exception_date = $3 FOR UPDATE', v_sch)
+         INTO v_eid, v_up USING v_id, c.ins, v_date;
+      IF v_eid IS NULL THEN RAISE EXCEPTION 'An exception was not found on %. Refresh and try again.', to_char(v_date, 'DD-MM-YYYY'); END IF;
+      IF v_id = ANY (v_done) THEN RAISE EXCEPTION 'An exception is listed twice.'; END IF;
+      v_done := v_done || v_id;
+    ELSE
+      v_eid := NULLIF(x->>'enrollment_id', '')::bigint;
+      IF v_eid IS NULL THEN RAISE EXCEPTION 'Choose the student.'; END IF;
+    END IF;
+    v_svc := NULL;
+    EXECUTE format('SELECT e.service_type, e.status, e.start_date, e.end_date FROM %I.tr_student_enrollment e
+                     WHERE e.enrollment_id = $1 AND e.inst_id = $2', v_sch)
+       INTO v_svc, v_status, v_from, v_to USING v_eid, c.ins;
+    IF v_svc IS NULL THEN RAISE EXCEPTION 'A student was not found. Refresh and try again.'; END IF;
+    v_who := NULL;
+    IF v_app IS NOT NULL THEN
+      EXECUTE format('SELECT concat_ws('' '', s.stuadmno, s.stuname) FROM %I.tr_student_enrollment e
+                        JOIN %I.students s ON s.stu_id = e.student_id WHERE e.enrollment_id = $1', v_sch, v_app) INTO v_who USING v_eid;
+    END IF;
+    v_who := COALESCE(NULLIF(v_who, ''), 'The student');
+    IF v_id IS NOT NULL AND x ? 'updated_at' AND (x->>'updated_at')::timestamptz IS DISTINCT FROM v_up THEN
+      RAISE EXCEPTION 'The exception of % was changed by someone else. Refresh and try again.', v_who;
+    END IF;
+    IF v_status IS DISTINCT FROM 'ACTIVE' OR v_date < v_from OR v_date > COALESCE(v_to, v_date) THEN
+      RAISE EXCEPTION '% does not travel by school transport on %.', v_who, to_char(v_date, 'DD-MM-YYYY');
+    END IF;
+    IF v_dir IS NULL OR v_dir NOT IN ('BOTH', 'PICKUP', 'DROP') THEN
+      RAISE EXCEPTION 'Choose the way for %: Both, Pickup or Drop.', v_who;
+    END IF;
+    IF v_dir <> 'BOTH' AND v_svc NOT IN ('BOTH', v_dir) THEN
+      RAISE EXCEPTION '% travels % only.', v_who, lower(v_svc);
+    END IF;
+    IF v_reason IS NULL OR v_reason NOT IN ('ABSENT', 'PARENT_PICKUP', 'OTHER') THEN
+      RAISE EXCEPTION 'Choose the reason for %: Absent, Parent pickup or Other.', v_who;
+    END IF;
+    IF v_reason = 'OTHER' AND v_rem IS NULL THEN
+      RAISE EXCEPTION 'Give the remarks for % (the reason is Other).', v_who;
+    END IF;
+    IF length(v_rem) > 200 THEN
+      RAISE EXCEPTION 'The remarks for % are too long: % characters (at most 200).', v_who, length(v_rem);
+    END IF;
+    -- one exception per student, day and way; Both is either way (the trips
+    -- take one exception per way: two would put the student on a trip twice)
+    v_clash := NULL;
+    EXECUTE format('SELECT o.direction FROM %I.tr_student_trip_exception o
+                     WHERE o.enrollment_id = $1 AND o.exception_date = $2 AND o.exception_id IS DISTINCT FROM $3
+                       AND ($4 = ''BOTH'' OR o.direction IN (''BOTH'', $4))
+                     ORDER BY o.exception_id LIMIT 1', v_sch)
+       INTO v_clash USING v_eid, v_date, v_id, v_dir;
+    IF v_clash IS NOT NULL THEN
+      RAISE EXCEPTION '% already has an exception on % (%). Change that one instead.', v_who, to_char(v_date, 'DD-MM-YYYY'),
+        CASE v_clash WHEN 'BOTH' THEN 'both ways' ELSE lower(v_clash) END;
+    END IF;
+    IF v_id IS NULL THEN
+      EXECUTE format('INSERT INTO %I.tr_student_trip_exception (inst_id, enrollment_id, exception_date, direction, reason, remarks, created_by)
+                      VALUES ($1, $2, $3, $4, $5, $6, $7)', v_sch)
+        USING c.ins, v_eid, v_date, v_dir, v_reason, v_rem, c.usr;
+    ELSE
+      EXECUTE format('UPDATE %I.tr_student_trip_exception SET direction = $2, reason = $3, remarks = $4, updated_by = $5
+                       WHERE exception_id = $1', v_sch)
+        USING v_id, v_dir, v_reason, v_rem, c.usr;
+    END IF;
+    v_saved := v_saved + 1;
+    v_riders := v_riders + transport_core._exception_apply(v_sch, v_eid, v_date);
+  END LOOP;
+  RETURN jsonb_build_object('saved', v_saved, 'riders', v_riders);
+EXCEPTION
+  WHEN unique_violation THEN
+    RAISE EXCEPTION 'A student already has an exception for that way on that day. Refresh and try again.';
+END $$;
+
+-- An exception of today or later deleted; the day's trips follow
+-- (_exception_apply). Returns how many places on them changed.
+CREATE OR REPLACE FUNCTION transport_core.trip_exception_delete(p_token text, p_date date, p_exception_id bigint)
+RETURNS integer LANGUAGE plpgsql
+SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
+DECLARE c record; v_sch text; v_eid bigint;
+BEGIN
+  SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Daily Trips']);
+  IF p_date IS NULL THEN RAISE EXCEPTION 'Choose the day.'; END IF;
+  IF p_date < transport_core._today() THEN
+    RAISE EXCEPTION 'The exceptions of a past day (%) cannot be changed. Mark its riders in Daily Trips.', to_char(p_date, 'DD-MM-YYYY');
+  END IF;
+  v_sch := transport_core._date_year(c.ins, p_date);
+  EXECUTE format('DELETE FROM %I.tr_student_trip_exception WHERE exception_id = $1 AND inst_id = $2 AND exception_date = $3
+                  RETURNING enrollment_id', v_sch)
+     INTO v_eid USING p_exception_id, c.ins, p_date;
+  IF v_eid IS NULL THEN RAISE EXCEPTION 'The exception was not found on %. Refresh and try again.', to_char(p_date, 'DD-MM-YYYY'); END IF;
+  RETURN transport_core._exception_apply(v_sch, v_eid, p_date);
+END $$;
+
 -- The nightly run (pg_cron, transport_26): tomorrow's trips for every school
 -- with a route in use. A school whose trips cannot be made (e.g. no academic
 -- year with transport holds tomorrow) is skipped with a warning; the others
@@ -2788,6 +3129,18 @@ CREATE OR REPLACE FUNCTION public.tr_trip_board_save(p_token text, p_row jsonb)
 RETURNS bigint LANGUAGE sql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public'
 AS $$ SELECT transport_core.trip_board_save(p_token, p_row) $$;
 
+CREATE OR REPLACE FUNCTION public.tr_trip_exceptions(p_token text, p_date date)
+RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public'
+AS $$ SELECT transport_core.trip_exceptions(p_token, p_date) $$;
+
+CREATE OR REPLACE FUNCTION public.tr_trip_exception_save(p_token text, p_row jsonb)
+RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public'
+AS $$ SELECT transport_core.trip_exception_save(p_token, p_row) $$;
+
+CREATE OR REPLACE FUNCTION public.tr_trip_exception_delete(p_token text, p_date date, p_exception_id bigint)
+RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public'
+AS $$ SELECT transport_core.trip_exception_delete(p_token, p_date, p_exception_id) $$;
+
 CREATE OR REPLACE FUNCTION public.tr_stage_fee_routes(p_token text, p_filter jsonb DEFAULT '{}')
 RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path TO 'pg_catalog', 'public'
 AS $$ SELECT transport_core.stage_fee_routes(p_token, p_filter) $$;
@@ -2831,14 +3184,18 @@ REVOKE ALL ON FUNCTION public.tr_list(text, text, jsonb), public.tr_save(text, t
                        public.tr_parent_bus(text, bigint), public.tr_enrollment_staff(text),
                        public.tr_daily_trips(text, date), public.tr_trips_make(text, date), public.tr_trip_save(text, jsonb),
                        public.tr_trip_replace(text, jsonb), public.tr_trip_rider_options(text, date, bigint),
-                       public.tr_trip_riders(text, date, bigint), public.tr_trip_board_save(text, jsonb) FROM PUBLIC;
+                       public.tr_trip_riders(text, date, bigint), public.tr_trip_board_save(text, jsonb),
+                       public.tr_trip_exceptions(text, date), public.tr_trip_exception_save(text, jsonb),
+                       public.tr_trip_exception_delete(text, date, bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.tr_list(text, text, jsonb), public.tr_save(text, text, jsonb), public.tr_delete(text, text, bigint),
                           public.tr_settings_get(text), public.tr_settings_save(text, jsonb), public.tr_lookups(text),
                           public.tr_students(text), public.tr_stage_fee_routes(text, jsonb), public.tr_stage_fee_process(text, jsonb),
                           public.tr_parent_bus(text, bigint), public.tr_enrollment_staff(text),
                           public.tr_daily_trips(text, date), public.tr_trips_make(text, date), public.tr_trip_save(text, jsonb),
                           public.tr_trip_replace(text, jsonb), public.tr_trip_rider_options(text, date, bigint),
-                       public.tr_trip_riders(text, date, bigint), public.tr_trip_board_save(text, jsonb)
+                       public.tr_trip_riders(text, date, bigint), public.tr_trip_board_save(text, jsonb),
+                          public.tr_trip_exceptions(text, date), public.tr_trip_exception_save(text, jsonb),
+                          public.tr_trip_exception_delete(text, date, bigint)
                           TO anon, authenticated;
 
 -- ---------------------------------------------------------------------
@@ -2862,10 +3219,11 @@ BEGIN
   END LOOP;
   -- the masters in public: PostgREST serves public, so RLS on and no grants
   -- to the app roles. The tr_* functions above still reach them as owner.
-  -- (tr_gps_device reaches public in transport_10, which locks it the same way)
+  -- (tr_gps_device reaches public in transport_10 and tr_notification_template
+  -- in transport_30, which lock them the same way)
   FOREACH t IN ARRAY ARRAY['tr_settings','tr_route','tr_stage','tr_stop','tr_vendor','tr_vehicle',
                            'tr_vehicle_document','tr_vehicle_gps_device','tr_vehicle_service','tr_gps_device',
-                           'tr_staff','tr_staff_document'] LOOP
+                           'tr_staff','tr_staff_document','tr_notification_template'] LOOP
     CONTINUE WHEN to_regclass(format('public.%I', t)) IS NULL;
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon, authenticated', t);

@@ -215,8 +215,12 @@ const List<AppNavItem> kAppNavItems = [
   // What each stage of a route costs, term by term (transport fee types only).
   AppNavItem('moneys', 'Stage Fees', section: 'TRANSPORT', adminOnly: true),
   // Each day's trips (made at 9 PM the evening before): change a trip's vehicle
-  // or crew, cancel it, and enter who boarded.
+  // or crew, cancel it, and enter who boarded. Its Day-wise Exceptions tab:
+  // students who will not travel on a day (absent, parent pickup).
   AppNavItem('calendar-tick', 'Daily Trips', section: 'TRANSPORT', adminOnly: true),
+  // The text of each transport alert (bus arriving, boarded, trip cancelled
+  // ...) by channel (SMS / WhatsApp / push / email) and language.
+  AppNavItem('notification-bing', 'Notification Templates', section: 'TRANSPORT', adminOnly: true),
 
   // Sidebar order (user, 2026-11-13, "daily work first"): Dashboard,
   // Admission, Student Details, Fees, Transfer Certificate, Reports,

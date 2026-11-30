@@ -705,6 +705,7 @@ CREATE INDEX ix_vehicle_live_inst ON tr_vehicle_live(inst_id);
 -- ---------------------------------------------------------------------
 -- 9. Notifications
 -- ---------------------------------------------------------------------
+-- Moved to public by transport_30: a master shared by every year.
 CREATE TABLE tr_notification_template (
   template_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   inst_id         BIGINT       NOT NULL,
