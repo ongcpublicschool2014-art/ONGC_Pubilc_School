@@ -30,6 +30,18 @@ class TransportService {
   static Future<Map<String, dynamic>> settings() async =>
       Map<String, dynamic>.from(await _rpc('tr_settings_get') as Map);
 
+  /// Crew Requests (transport_37): the requests of one kind ({kind, status
+  /// PENDING | ALL}) -> {kind, rows, vehicles, counts}.
+  static Future<Map<String, dynamic>> crewRequests(String kind, {bool all = false}) async =>
+      Map<String, dynamic>.from(await _rpc('tr_crew_requests_admin', {
+        'p_row': {'kind': kind, 'status': all ? 'ALL' : 'PENDING'},
+      }) as Map);
+
+  /// Approve, reject, verify ... a crew request ({kind, id, day, decision,
+  /// remarks, alternate_vehicle_id}) -> {status, trips}.
+  static Future<Map<String, dynamic>> decideCrewRequest(Map<String, dynamic> row) async =>
+      Map<String, dynamic>.from(await _rpc('tr_crew_request_decide', {'p_row': row}) as Map);
+
   static Future<void> saveSettings(Map<String, dynamic> row) => _rpc('tr_settings_save', {'p_row': row});
 
   /// For Stage Fees: {year: '2026-2027', feetypes: [{fee_id, feedesc,
@@ -72,6 +84,11 @@ class TransportService {
   /// driver_id?, attender_id?}, ...], a key left out not changed.
   static Future<void> saveTrips(String date, List<Map<String, dynamic>> trips) =>
       _rpc('tr_trip_save', {'p_row': {'trip_date': date, 'trips': trips}});
+
+  /// Daily Trips: the office has seen a trip's urgent alert (an SOS, a
+  /// breakdown ... from the crew app; transport_35 tr_trip_alert_ack).
+  static Future<void> ackAlert(String date, int eventId) =>
+      _rpc('tr_trip_alert_ack', {'p_row': {'trip_date': date, 'event_id': eventId}});
 
   /// Replace Trip: another vehicle runs a cancelled trip of today or later,
   /// with its stops and riders: {trip_id, updated_at, vehicle_id, driver_id,
@@ -117,6 +134,22 @@ class TransportService {
   /// updated_at, trips: [{trip_id, schedule_code, vehicle_code, direction,
   /// trip_status, status, mark_method}]}], students: [{enrollment_id,
   /// stuadmno, stuname, stuclass, route_id, route_code, service_type}]}.
+  /// Crew app login of a transport staff member (transport_33): password
+  /// state, phones and their sessions.
+  static Future<Map<String, dynamic>> staffAppAccess(int staffId) async =>
+      Map<String, dynamic>.from(await _rpc('tr_staff_app_access', {'p_staff_id': staffId}) as Map);
+
+  /// {staff_id, password, must_change, sign_out}; returns [staffAppAccess].
+  static Future<Map<String, dynamic>> staffAppPasswordSet(Map<String, dynamic> row) async =>
+      Map<String, dynamic>.from(await _rpc('tr_staff_app_password_set', {'p_row': row}) as Map);
+
+  /// Removes a phone from the crew app login (its sessions end) or allows it
+  /// again; returns [staffAppAccess].
+  static Future<Map<String, dynamic>> staffAppDeviceSet(int appDeviceId, bool active) async =>
+      Map<String, dynamic>.from(await _rpc('tr_staff_app_device_set', {
+        'p_row': {'app_device_id': appDeviceId, 'is_active': active},
+      }) as Map);
+
   static Future<Map<String, dynamic>> tripExceptions(String date) async =>
       Map<String, dynamic>.from(await _rpc('tr_trip_exceptions', {'p_date': date}) as Map);
 

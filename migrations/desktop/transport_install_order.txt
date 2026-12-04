@@ -37,3 +37,10 @@ transport_29_trip_riders_sync.sql        always
 transport_30_notification_template_to_public.sql always
 transport_31_notification_templates.sql  always
 transport_32_notification_templates_menu.sql once
+transport_33_driver_app.sql              always
+transport_34_trip_times_ist.sql          always
+transport_35_crew_trip_flow.sql          always
+transport_36_crew_riders.sql             always
+transport_37_crew_requests.sql           always
+transport_38_crew_requests_menu.sql      once
+transport_39_crew_tracking.sql           always

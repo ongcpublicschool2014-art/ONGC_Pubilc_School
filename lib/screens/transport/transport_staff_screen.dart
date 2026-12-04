@@ -5,6 +5,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/formatters.dart';
 import '../../utils/friendly_error.dart';
 import '../../widgets/app_ui.dart';
+import 'crew_app_login_dialog.dart';
 import 'transport_master_panel.dart';
 
 /// TRANSPORT STAFF -- drivers, attenders, conductors and supervisors, with
@@ -138,7 +139,10 @@ class _TransportStaffScreenState extends State<TransportStaffScreen> {
         noun: 'staff member',
         deleteNote: 'The staff member is marked Relieved and kept for past records. Someone with an open duty cannot be deleted.',
         emptyWhy: 'Add your drivers and attenders.',
-        rowActions: [TrRowAction(icon: 'document-text', tooltip: 'Documents', onTap: _documents)],
+        rowActions: [
+          TrRowAction(icon: 'document-text', tooltip: 'Documents', onTap: _documents, color: TrRowAction.documentsColor),
+          TrRowAction(icon: 'mobile', tooltip: 'Crew App Login', onTap: (s) => showCrewAppLoginDialog(context, s), color: TrRowAction.crewLoginColor),
+        ],
         columns: [
           TrColumn('Code', flex: 2, text: (r) => trText(r['staff_code']), mono: true),
           TrColumn('Name', flex: 4, text: (r) => trText(r['full_name'])),

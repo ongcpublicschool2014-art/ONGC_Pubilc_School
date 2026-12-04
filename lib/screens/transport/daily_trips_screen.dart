@@ -42,6 +42,9 @@ class DailyTripsScreen extends StatefulWidget {
   final Future<void> Function(String date, Map<String, dynamic> row)? replaceTrip;
   final Future<Map<String, dynamic>> Function(String date, int tripId)? loadRiderOptions;
 
+  /// The office has seen a trip's urgent alert (SOS, breakdown ...).
+  final Future<void> Function(String date, int eventId)? ackAlert;
+
   /// The Day-wise Exceptions tab's server calls.
   final Future<Map<String, dynamic>> Function(String date)? loadExceptions;
   final Future<Map<String, dynamic>> Function(String date, List<Map<String, dynamic>> rows)? saveExceptions;
@@ -61,6 +64,7 @@ class DailyTripsScreen extends StatefulWidget {
     this.saveBoarding,
     this.replaceTrip,
     this.loadRiderOptions,
+    this.ackAlert,
     this.loadExceptions,
     this.saveExceptions,
     this.removeException,
@@ -73,6 +77,38 @@ class DailyTripsScreen extends StatefulWidget {
 
 String _iso(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// Why a trip was cancelled or stopped (tr_trip.status_reason_code,
+/// transport_35): the same list as the crew app's.
+const kTripReasons = <(String, String)>[
+  ('BREAKDOWN', 'Breakdown'),
+  ('ACCIDENT', 'Accident'),
+  ('NO_DRIVER', 'No driver'),
+  ('HOLIDAY', 'Holiday'),
+  ('WEATHER', 'Weather'),
+  ('ROAD_BLOCK', 'Road blocked'),
+  ('STRIKE', 'Strike'),
+  ('VEHICLE_UNAVAILABLE', 'Vehicle not available'),
+  ('MEDICAL', 'Medical'),
+  ('OTHER', 'Other'),
+];
+
+String _reasonLabel(Object? code) =>
+    kTripReasons.firstWhere((r) => r.$1 == code, orElse: () => ('', trText(code))).$2;
+
+/// An urgent alert from the crew app, in words.
+String _alertName(Map<String, dynamic> a) => switch (a['event_type']) {
+      'SOS' => 'SOS',
+      'BREAKDOWN' => 'Breakdown',
+      'ACCIDENT' => 'Accident',
+      _ => a['remarks'] == 'CHECKLIST_FAILED' ? 'Checklist failed' : 'Alert',
+    };
+
+/// What the crew wrote with it (a failed checklist names no words of its own).
+String _alertWords(Map<String, dynamic> a) {
+  final r = trText(a['remarks']);
+  return r == 'CHECKLIST_FAILED' ? 'A must-check item of the pre-trip checklist is not OK: the trip cannot start.' : r;
+}
 
 /// "7:05 AM" from a timestamp, in this computer's time.
 String _clock(dynamic v) {
@@ -90,9 +126,10 @@ class _Change {
   int? attender;
   bool attenderSet = false;
 
-  /// SCHEDULED or CANCELLED (with [reason]); null: not changed.
+  /// SCHEDULED or CANCELLED (with [reasonCode] and [reason]); null: not changed.
   String? status;
   String? reason;
+  String? reasonCode;
 }
 
 class _DailyTripsScreenState extends State<DailyTripsScreen> {
@@ -280,7 +317,7 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
   /// Scheduled -> Cancelled asks the reason first; Cancelled -> Scheduled restores.
   Future<void> _setStatus(Map<String, dynamic> t, String? to) async {
     if (to == null || to == _statusNow(t)) return;
-    String? reason;
+    ({String code, String text})? reason;
     if (to == 'CANCELLED') {
       reason = await _askReason(trText(t['schedule_code']));
       if (reason == null || !mounted) {
@@ -290,32 +327,48 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
     }
     _set(t, (c) {
       c.status = to == trText(t['status']) ? null : to;
-      c.reason = reason;
+      c.reason = reason?.text;
+      c.reasonCode = reason?.code;
     });
   }
 
-  Future<String?> _askReason(String code) {
+  /// The reason from the list (the crew app's too) and what happened, both.
+  Future<({String code, String text})?> _askReason(String code) {
     final ctl = TextEditingController();
-    return showDialog<String>(
+    String? picked;
+    return showDialog<({String code, String text})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           title: Text('Cancel trip $code?'),
           content: SizedBox(
             width: 420,
-            child: TextField(
-              key: const ValueKey('dt-reason'),
-              controller: ctl,
-              autofocus: true,
-              maxLength: 200,
-              decoration: AppUI.field(ctx, 'Reason (e.g. bus breakdown, holiday)'),
-              onChanged: (_) => setLocal(() {}),
-            ),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              AppDropdownField<String>(
+                key: const ValueKey('dt-reason-code'),
+                initialValue: picked,
+                isExpanded: true,
+                dropdownColor: AppColors.card,
+                borderRadius: BorderRadius.circular(AppUI.controlRadius),
+                style: AppUI.fieldText(ctx),
+                decoration: AppUI.field(ctx, 'Reason'),
+                items: [for (final r in kTripReasons) DropdownMenuItem(value: r.$1, child: Text(r.$2))],
+                onChanged: (v) => setLocal(() => picked = v),
+              ),
+              SizedBox(height: 12.h),
+              TextField(
+                key: const ValueKey('dt-reason'),
+                controller: ctl,
+                maxLength: 200,
+                decoration: AppUI.field(ctx, 'What happened (e.g. engine trouble, school holiday)'),
+                onChanged: (_) => setLocal(() {}),
+              ),
+            ]),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Keep the Trip')),
             ElevatedButton(
-              onPressed: ctl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, ctl.text.trim()),
+              onPressed: picked == null || ctl.text.trim().isEmpty ? null : () => Navigator.pop(ctx, (code: picked!, text: ctl.text.trim())),
               style: AppUI.danger(ctx),
               child: const Text('Cancel Trip'),
             ),
@@ -323,6 +376,65 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
         ),
       ),
     );
+  }
+
+  /// A trip's urgent alerts from the crew app (SOS, breakdown, accident, a
+  /// failed checklist), each with Acknowledge: once seen, it leaves the list.
+  Future<void> _openAlerts(Map<String, dynamic> t) async {
+    final alerts = [for (final a in (t['alerts'] as List? ?? const [])) Map<String, dynamic>.from(a as Map)];
+    if (alerts.isEmpty) return;
+    final ack = widget.ackAlert ?? TransportService.ackAlert;
+    final seen = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${trText(t['vehicle_code'])} · ${trText(t['schedule_code'])}'),
+        content: SizedBox(
+          width: 480,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (final a in alerts)
+              Container(
+                key: ValueKey('dt-alert-${a['event_id']}'),
+                margin: EdgeInsets.only(bottom: 10.h),
+                padding: EdgeInsets.all(12.w),
+                decoration: BoxDecoration(
+                  color: a['severity'] == 'CRITICAL' ? AppColors.errorBg : AppColors.goldSoft,
+                  borderRadius: BorderRadius.circular(AppUI.controlRadius),
+                ),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${_alertName(a)} · ${_clock(a['event_at'])}${trText(a['raised_by']).isEmpty ? '' : ' · ${trText(a['raised_by'])}'}',
+                          style: AppUI.cell.copyWith(fontWeight: FontWeight.w800, color: a['severity'] == 'CRITICAL' ? AppColors.errorInk : AppColors.goldInk)),
+                      if (_alertWords(a).isNotEmpty) Padding(padding: EdgeInsets.only(top: 4.h), child: Text(_alertWords(a), style: AppUI.cell)),
+                      if (a['latitude'] != null && a['longitude'] != null)
+                        Padding(
+                          padding: EdgeInsets.only(top: 4.h),
+                          child: Text('At ${a['latitude']}, ${a['longitude']}', style: AppUI.muted),
+                        ),
+                    ]),
+                  ),
+                  SizedBox(width: 8.w),
+                  OutlinedButton(
+                    key: ValueKey('dt-ack-${a['event_id']}'),
+                    style: AppUI.secondary(ctx),
+                    onPressed: () async {
+                      try {
+                        await ack(trText(t['trip_date']).isEmpty ? _iso(_date) : trText(t['trip_date']), trId(a['event_id'])!);
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (e) {
+                        if (ctx.mounted) trSnack(ctx, AppText.couldNot('mark the alert as seen', friendlyError(e)), AppColors.error);
+                      }
+                    },
+                    child: const Text('Acknowledge'),
+                  ),
+                ]),
+              ),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+      ),
+    );
+    if (seen == true && mounted) await _load();
   }
 
   int get _changeCount => _trips.where(_changed).length;
@@ -361,6 +473,7 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
               if (_statusNow(t) != trText(t['status'])) ...{
                 'status': _statusNow(t),
                 if (_statusNow(t) == 'CANCELLED') 'cancel_reason': _changes[_id(t)]?.reason,
+                if (_statusNow(t) == 'CANCELLED') 'status_reason_code': _changes[_id(t)]?.reasonCode,
               },
             },
       ];
@@ -483,7 +596,20 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
   Widget _status(Map<String, dynamic> t) {
     final id = _id(t);
     final now = _statusNow(t);
-    final reason = now == 'CANCELLED' ? (_changes[id]?.reason ?? trText(t['cancel_reason'])) : '';
+    final change = _changes[id]?.status == now ? _changes[id] : null;
+    // cancelled or stopped: the reason from the list and what happened
+    final reason = now == 'CANCELLED' || now == 'ABORTED'
+        ? [
+            _reasonLabel(change?.reasonCode ?? t['status_reason_code']),
+            change?.reason ?? trText(t['cancel_reason']),
+          ].where((s) => s.isNotEmpty).join(' · ')
+        : '';
+    // the crew app's trip: when it started and the odometer, the km run
+    final km = t['running_km'] is num ? formatIndianNumber(t['running_km'] as num) : '';
+    final progress = now == 'IN_PROGRESS' && t['actual_start_at'] != null
+        ? 'Since ${_clock(t['actual_start_at'])}${t['start_odometer_km'] is num ? ' · ${formatIndianNumber(t['start_odometer_km'] as num)} km' : ''}'
+        : (now == 'COMPLETED' && km.isNotEmpty ? '$km km run' : '');
+    final alerts = [for (final a in (t['alerts'] as List? ?? const [])) Map<String, dynamic>.from(a as Map)];
     final items = _statusItems(t);
     final Widget top;
     if (!_busy && items.length > 1) {
@@ -502,7 +628,18 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
     final by = trText(t['replaced_by_vehicle_code']);
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       top,
+      if (alerts.isNotEmpty)
+        Padding(
+          padding: EdgeInsets.only(top: 4.h),
+          child: InkWell(
+            key: ValueKey('dt-alerts-$id'),
+            onTap: () => _openAlerts(t),
+            child: AppUI.chip('${_alertName(alerts.last)} ${_clock(alerts.last['event_at'])}${alerts.length > 1 ? ' +${alerts.length - 1}' : ''}',
+                alerts.any((a) => a['severity'] == 'CRITICAL') ? AppStatus.danger : AppStatus.warning),
+          ),
+        ),
       if (reason.isNotEmpty) Tooltip(message: reason, child: Text(reason, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted)),
+      if (progress.isNotEmpty) Text(progress, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted),
       if (trId(t['replaced_by_trip_id']) != null)
         Text('Replaced: ${by.isEmpty ? 'another vehicle' : by} runs it',
             maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(color: AppColors.primary, fontWeight: FontWeight.w700)),
@@ -552,6 +689,11 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
             Text(text(t['schedule_code']), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.cell),
             if (trId(t['replaces_trip_id']) != null)
               Text('${t['direction'] == 'DROP' ? 'Drop' : 'Pickup'} · Replaces ${text(t['replaces_vehicle_code'])}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(color: AppColors.goldDark, fontWeight: FontWeight.w700))
+            // run by an alternate vehicle approved in Crew Requests (transport_37)
+            else if (text(t['original_vehicle_code']).isNotEmpty)
+              Text('${t['direction'] == 'DROP' ? 'Drop' : 'Pickup'} · Instead of ${text(t['original_vehicle_code'])}',
+                  key: ValueKey('dt-alternate-${t['trip_id']}'),
                   maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(color: AppColors.goldDark, fontWeight: FontWeight.w700))
             else
               Text('${t['direction'] == 'DROP' ? 'Drop' : 'Pickup'} · ${text(t['schedule_name'])}',
@@ -817,9 +959,51 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
         ]),
       ),
       SizedBox(height: 10.h),
+      ..._alertBanner(),
       Expanded(
         child: Container(decoration: AppUI.card(), clipBehavior: Clip.antiAlias, child: _body()),
       ),
     ]);
+  }
+
+  /// The day's urgent alerts not yet seen (SOS first), over the table.
+  List<Widget> _alertBanner() {
+    final open = [
+      for (final t in _trips)
+        for (final a in (t['alerts'] as List? ?? const [])) (t, Map<String, dynamic>.from(a as Map)),
+    ];
+    if (open.isEmpty) return const [];
+    open.sort((x, y) => (x.$2['severity'] == 'CRITICAL' ? 0 : 1).compareTo(y.$2['severity'] == 'CRITICAL' ? 0 : 1));
+    final (t, a) = open.first;
+    final critical = a['severity'] == 'CRITICAL';
+    final words = _alertWords(a);
+    return [
+      Container(
+        key: const ValueKey('dt-alert-banner'),
+        padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
+        decoration: BoxDecoration(
+          color: critical ? AppColors.errorBg : AppColors.goldSoft,
+          borderRadius: BorderRadius.circular(AppUI.controlRadius),
+          border: Border.all(color: critical ? AppColors.error : AppColors.goldLine),
+        ),
+        child: Row(children: [
+          AppIcon('danger', size: 20, color: critical ? AppColors.error : AppColors.goldDark),
+          SizedBox(width: 10.w),
+          Expanded(
+            child: Text(
+              '${_alertName(a)} from ${trText(t['vehicle_code'])} (${trText(t['schedule_code'])}) at ${_clock(a['event_at'])}'
+              '${trText(a['raised_by']).isEmpty ? '' : ' · ${trText(a['raised_by'])}'}${words.isEmpty ? '' : ': $words'}'
+              '${open.length > 1 ? '   (+${open.length - 1} more)' : ''}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppUI.cell.copyWith(fontWeight: FontWeight.w700, color: critical ? AppColors.errorInk : AppColors.goldInk),
+            ),
+          ),
+          SizedBox(width: 10.w),
+          OutlinedButton(onPressed: () => _openAlerts(t), style: AppUI.secondary(context), child: const Text('View')),
+        ]),
+      ),
+      SizedBox(height: 10.h),
+    ];
   }
 }

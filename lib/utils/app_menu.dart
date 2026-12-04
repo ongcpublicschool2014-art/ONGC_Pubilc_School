@@ -221,6 +221,9 @@ const List<AppNavItem> kAppNavItems = [
   // The text of each transport alert (bus arriving, boarded, trip cancelled
   // ...) by channel (SMS / WhatsApp / push / email) and language.
   AppNavItem('notification-bing', 'Notification Templates', section: 'TRANSPORT', adminOnly: true),
+  // What the crew app's drivers and attenders ask for: leave, expenses, fuel,
+  // service, an alternate vehicle, riders they added (transport_37).
+  AppNavItem('message-question', 'Crew Requests', section: 'TRANSPORT', adminOnly: true),
 
   // Sidebar order (user, 2026-11-13, "daily work first"): Dashboard,
   // Admission, Student Details, Fees, Transfer Certificate, Reports,
