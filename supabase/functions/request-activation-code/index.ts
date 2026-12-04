@@ -36,7 +36,7 @@ const OFFICE_EMAIL = 'tbstechudt@gmail.com'
 // the From address uses their sandbox onboarding@resend.dev. Good enough
 // for an internal request inbox; switch to a verified domain later if you
 // want From: to read like your own brand.
-const FROM = 'EduCore360 <onboarding@resend.dev>'
+const FROM = 'FIT School <onboarding@resend.dev>'
 
 function escapeHtml(s: string): string {
   return s

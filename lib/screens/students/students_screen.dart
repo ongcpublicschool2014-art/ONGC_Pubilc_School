@@ -28,6 +28,7 @@ import '../../utils/mobile_rules.dart';
 import '../../utils/school_terms.dart';
 import '../../utils/student_import_rules.dart';
 import '../../widgets/app_dropdown_field.dart';
+import '../../utils/medium_options.dart';
 import '../../utils/save_path.dart';
 
 class StudentsScreen extends StatefulWidget {
@@ -58,6 +59,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
   final _countryController = TextEditingController();
   final _pinController = TextEditingController();
   String? _selectedBloodGroup;
+  /// Setup -> Master Data -> Medium; the student's Medium is picked from it.
+  List<String> _mediums = [];
+  String? _selectedMedium;
   String? _selectedClass;
   List<String> _classes = [];
   // true once the first load finished (so an empty list shows a message,
@@ -75,7 +79,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
   final _aadharController = TextEditingController();
   final _emisController = TextEditingController();
   final _umisController = TextEditingController();
-  final _mediumController = TextEditingController();
   final _communityController = TextEditingController();
   final _casteController = TextEditingController();
   final _religionController = TextEditingController();
@@ -291,7 +294,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
     _batchController.dispose();
     _admittedYearController.dispose();
     _aadharController.dispose();
-    _mediumController.dispose();
     _communityController.dispose();
     _casteController.dispose();
     _religionController.dispose();
@@ -352,6 +354,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       // class + course masters with ordid for the sidebar ordering.
       SupabaseService.fromSchema('class').select('claname, ordid').eq('ins_id', insId).eq('activestatus', 1),
       SupabaseService.fromSchema('course').select('courname, ordid').eq('ins_id', insId).eq('activestatus', 1),
+      loadMediums(insId),
     ]);
     } catch (_) {
       if (mounted) setState(() => _classesLoaded = true);
@@ -407,6 +410,8 @@ class _StudentsScreenState extends State<StudentsScreen> {
       _concessions = concessions;
       _admissionTypes = admissionTypes;
       _quotas = quotas;
+      _mediums = results[9] as List<String>;
+      _selectedMedium = matchMedium(_mediums, _selectedMedium);
       _classes = allClasses;
       _classesLoaded = true;
       _classCounts = classCounts;
@@ -479,7 +484,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     _batchController.clear();
     _admittedYearController.clear();
     _aadharController.clear();
-    _mediumController.clear();
+    _selectedMedium = null;
     _communityController.clear();
     _casteController.clear();
     _religionController.clear();
@@ -516,7 +521,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     _pinController.text = clean(s.stupin);
     _batchController.text = clean(s.batch);
     _admittedYearController.text = clean(s.admittyear);
-    _mediumController.text = clean(s.medium);
+    _selectedMedium = matchMedium(_mediums, s.medium);
     _aadharController.text = clean(s.aadharno);
     _emisController.text = clean(s.emisno);
     _umisController.text = clean(s.umisno);
@@ -586,7 +591,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     _batchController.clear();
     _admittedYearController.clear();
     _aadharController.clear();
-    _mediumController.clear();
+    _selectedMedium = defaultMedium(_mediums);
     _communityController.clear();
     _casteController.clear();
     _religionController.clear();
@@ -690,7 +695,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
         if (!isSchool) 'quoname': _selectedQuoName,
         if (!isSchool) 'batch': _batchController.text.trim().isNotEmpty ? _batchController.text.trim() : null,
         'admittyear': _admittedYearController.text.trim().isNotEmpty ? _admittedYearController.text.trim() : null,
-        'medium': _mediumController.text.trim().isNotEmpty ? _mediumController.text.trim() : null,
+        'medium': _selectedMedium,
         'aadharno': _aadharController.text.trim().isNotEmpty ? _aadharController.text.trim() : null,
         'emisno': _emisController.text.trim().isNotEmpty ? _emisController.text.trim() : null,
         if (!isSchool) 'umisno': _umisController.text.trim().isNotEmpty ? _umisController.text.trim() : null,
@@ -821,7 +826,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
         if (!isSchool) 'quoname': _selectedQuoName,
         if (!isSchool) 'batch': _batchController.text.trim().isNotEmpty ? _batchController.text.trim() : null,
         'admittyear': _admittedYearController.text.trim().isNotEmpty ? _admittedYearController.text.trim() : null,
-        'medium': _mediumController.text.trim().isNotEmpty ? _mediumController.text.trim() : null,
+        'medium': _selectedMedium,
         'aadharno': _aadharController.text.trim().isNotEmpty ? _aadharController.text.trim() : null,
         'emisno': _emisController.text.trim().isNotEmpty ? _emisController.text.trim() : null,
         if (!isSchool) 'umisno': _umisController.text.trim().isNotEmpty ? _umisController.text.trim() : null,
@@ -2487,7 +2492,22 @@ class _StudentsScreenState extends State<StudentsScreen> {
         SizedBox(height: 14.h),
 
         _row4(
-          _fieldFull(label: 'Medium', child: TextFormField(controller: _mediumController, decoration: _dec('e.g. English / Tamil', filled: _mediumController.text.trim().isNotEmpty), style: _inputStyle.copyWith(color: _mediumController.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600), onChanged: (_) => setState(() {}))),
+          _fieldFull(label: 'Medium', child: Builder(builder: (_) {
+            final items = mediumItems(_mediums, _selectedMedium);
+            return AppDropdownField<String>(
+              initialValue: items.contains(_selectedMedium) ? _selectedMedium : null,
+              isExpanded: true,
+              dropdownColor: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              elevation: 6,
+              decoration: _dec('Select medium', filled: _selectedMedium != null),
+              icon: Icon(Icons.arrow_drop_down, color: AppColors.textSecondary),
+              style: _inputStyle,
+              items: items.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+              selectedItemBuilder: (context) => items.map((m) => Align(alignment: Alignment.centerLeft, child: Text(m, overflow: TextOverflow.ellipsis, style: AppUI.fieldText(context, filled: true)))).toList(),
+              onChanged: (v) => setState(() => _selectedMedium = v),
+            );
+          })),
           const SizedBox(),
           const SizedBox(),
           const SizedBox(),
@@ -3269,10 +3289,19 @@ class _StudentsScreenState extends State<StudentsScreen> {
   static String _friendlyError(String msg) {
     final m = msg.toLowerCase();
     if (m.contains('duplicate key') || m.contains('unique constraint')) {
-      if (m.contains('stuadmno') || m.contains('admission')) return schoolTerm('Roll number already exists');
+      // By the key that refused the row. "admission" alone is NOT the
+      // admission number: public.admission's EMIS key (uq_admission_emisno)
+      // and its id key carry the table's name too, and were shown as
+      // "Admission No. already exists" (user, 2026-12-01).
+      if (m.contains('emisno')) return 'EMIS No. / APAAR ID already belongs to another student';
+      if (m.contains('stuadmno') || m.contains('uq_students_admission') || m.contains('uq_admission_admno')) {
+        return schoolTerm('Roll number already exists');
+      }
       if (m.contains('stuemail') || m.contains('email')) return 'Email already exists';
       if (m.contains('payinchargemob')) return 'Payment mobile already exists';
-      return 'Duplicate record found';
+      if (m.contains('_pkey')) return 'The server could not number the new record (an id clash). Try again; if it repeats, contact support.';
+      final key = RegExp(r'constraint "([^"]+)"').firstMatch(msg)?.group(1);
+      return key == null ? 'Duplicate record found' : 'Duplicate record found ($key)';
     }
     if (m.contains('not-null') || m.contains('null value')) {
       final match = RegExp(r'column "(\w+)"').firstMatch(msg);
@@ -3293,24 +3322,114 @@ class _StudentsScreenState extends State<StudentsScreen> {
     return msg.length > 80 ? '${msg.substring(0, 80)}...' : msg;
   }
 
-  void _validateImportData() {
+  /// EMIS as the import stores it: trimmed, Excel's trailing ".0" dropped.
+  static String _importEmis(String? v) => (v ?? '').trim().replaceAll(RegExp(r'\.0$'), '');
+
+  /// What the file meets in the database, before Import (user, 2026-12-01:
+  /// "All rows are valid" and then all 7 skipped). Per row index: the field
+  /// and the reason. Also counts the rows that update a student already there.
+  /// Best-effort: a failed read leaves the server's own checks.
+  Future<(Map<int, Map<String, String>>, int)> _importDatabaseCheck() async {
+    final out = <int, Map<String, String>>{};
+    void flag(int i, String k, String why) => out.putIfAbsent(i, () => <String, String>{})[k] = why;
+    final adm = <int, String>{}, emis = <int, String>{};
+    for (var i = 0; i < _importRows.length; i++) {
+      final a = (_importCellByKey(_importRows[i], 'stuadmno') ?? '').trim();
+      if (a.isNotEmpty) adm[i] = a;
+      final e = _importEmis(_importCellByKey(_importRows[i], 'emisno'));
+      if (e.isNotEmpty) emis[i] = e;
+    }
+    // the same number twice in the file
+    void twice(Map<int, String> m, String k, String Function(String v) why) {
+      final seen = <String, int>{};
+      m.forEach((i, v) => seen[v.toUpperCase()] = (seen[v.toUpperCase()] ?? 0) + 1);
+      m.forEach((i, v) {
+        if ((seen[v.toUpperCase()] ?? 0) > 1) flag(i, k, why(v));
+      });
+    }
+
+    twice(adm, 'stuadmno', (v) => schoolTerm('Roll No. $v is in the file more than once'));
+    twice(emis, 'emisno', (v) => 'EMIS No. / APAAR ID $v is in the file more than once');
+    var updates = 0;
+    final insId = context.read<AuthProvider>().insId;
+    if (insId == null) return (out, updates);
+    List<List<String>> chunks(Iterable<String> v) {
+      final l = v.toSet().toList();
+      return [for (var i = 0; i < l.length; i += 150) l.sublist(i, i + 150 > l.length ? l.length : i + 150)];
+    }
+
+    try {
+      // admission numbers already here: an active student is updated by the
+      // import; one who has left is refused by it
+      final have = <String, Map<String, dynamic>>{};
+      for (final part in chunks(adm.values)) {
+        final rows = await SupabaseService.fromSchema('students')
+            .select('stuadmno, stuname, activestatus')
+            .eq('ins_id', insId)
+            .inFilter('stuadmno', part);
+        for (final r in (rows as List)) {
+          have['${r['stuadmno']}'.trim().toUpperCase()] = Map<String, dynamic>.from(r as Map);
+        }
+      }
+      adm.forEach((i, a) {
+        final r = have[a.toUpperCase()];
+        if (r == null) return;
+        if ((r['activestatus'] as num?)?.toInt() == 1) {
+          updates++;
+        } else {
+          flag(i, 'stuadmno', schoolTerm('Roll No. $a belongs to a student who has left (TC or inactive); the import does not change them'));
+        }
+      });
+      // EMIS / APAAR IDs another admission number already has
+      final owner = <String, Map<String, dynamic>>{};
+      for (final part in chunks(emis.values)) {
+        final rows = await SupabaseService.client
+            .from('admission')
+            .select('admno, stuname, emisno, admstatus')
+            .eq('ins_id', insId)
+            .inFilter('emisno', part);
+        for (final r in (rows as List)) {
+          if ('${r['admstatus'] ?? ''}'.toUpperCase() == 'CANCELLED') continue;
+          owner[_importEmis('${r['emisno']}')] = Map<String, dynamic>.from(r as Map);
+        }
+      }
+      emis.forEach((i, e) {
+        final r = owner[e];
+        if (r == null) return;
+        final theirs = '${r['admno'] ?? ''}'.trim();
+        if (theirs.toUpperCase() == (adm[i] ?? '').toUpperCase()) return; // the same student
+        flag(i, 'emisno', schoolTerm('EMIS No. / APAAR ID $e already belongs to Roll No. $theirs (${'${r['stuname'] ?? ''}'.trim()})'));
+      });
+    } catch (e) {
+      debugPrint('import database check: $e');
+    }
+    return (out, updates);
+  }
+
+  Future<void> _validateImportData() async {
     final cellErrors = <int, Map<String, String>>{};
     final rowErrors = <int, String>{};
     for (int i = 0; i < _importRows.length; i++) {
       final fields = _validateImportRow(i);
-      if (fields.isNotEmpty) {
-        cellErrors[i] = fields;
-        rowErrors[i] = _composeRowError(fields);
-      }
+      if (fields.isNotEmpty) cellErrors[i] = fields;
     }
+    final (dbErrors, updates) = await _importDatabaseCheck();
+    if (!mounted) return;
+    dbErrors.forEach((i, f) => cellErrors.putIfAbsent(i, () => <String, String>{}).addAll(f));
+    cellErrors.forEach((i, f) => rowErrors[i] = _composeRowError(f));
     setState(() {
       _cellErrors = cellErrors;
       _rowErrors = rowErrors;
       _importValidated = rowErrors.isEmpty;
     });
     if (rowErrors.isEmpty) {
+      final n = _importRows.length;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('All rows are valid. Click Import to add the students.'), backgroundColor: AppColors.success),
+        SnackBar(
+            content: Text(updates == 0
+                ? 'All rows are valid. Click Import to add the students.'
+                : 'All rows are valid. $updates of the $n are students already here: Import updates them, and adds the rest.'),
+            backgroundColor: AppColors.success),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

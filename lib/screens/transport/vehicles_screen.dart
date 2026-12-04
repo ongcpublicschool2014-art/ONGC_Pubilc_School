@@ -26,6 +26,8 @@ const _fuels = <(Object?, String)>[('DIESEL', 'Diesel'), ('PETROL', 'Petrol'), (
 const _ownership = <(Object?, String)>[('OWNED', 'Owned'), ('CONTRACTED', 'Contracted'), ('LEASED', 'Leased'), ('HIRED', 'Hired')];
 const _basis = <(Object?, String)>[('PER_MONTH', 'Per Month'), ('PER_TRIP', 'Per Trip'), ('PER_KM', 'Per Km')];
 const _deviceTypes = <(Object?, String)>[('HARDWARE', 'Hardware Tracker'), ('MOBILE_APP', 'Mobile App')];
+// how the bus is followed (transport_39): the crew app's "Arrived" buttons show only with none
+const _tracking = <(Object?, String)>[('HARDWARE_GPS', 'GPS Tracker'), ('MOBILE_GPS', "Driver's Phone"), ('NONE', 'None (crew tap Arrived)')];
 const _statuses = <(Object?, String)>[('ACTIVE', 'Active'), ('UNDER_REPAIR', 'Under Repair'), ('INACTIVE', 'Inactive'), ('SOLD', 'Sold'), ('SCRAPPED', 'Scrapped')];
 const _docTypes = <(Object?, String)>[
   ('RC', 'RC'),
@@ -271,7 +273,7 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
         deleteNote: 'The vehicle is marked Inactive and kept for past records. A vehicle used by a schedule cannot be deleted.',
         emptyWhy: 'Add your first vehicle.',
         onChanged: _loadVehicles,
-        rowActions: [TrRowAction(icon: 'document-text', tooltip: 'Documents', onTap: _documents)],
+        rowActions: [TrRowAction(icon: 'document-text', tooltip: 'Documents', onTap: _documents, color: TrRowAction.documentsColor)],
         columns: [
           TrColumn('Code', flex: 2, text: (r) => trText(r['vehicle_code']), mono: true),
           TrColumn('Registration', flex: 3, text: (r) => trText(r['registration_no']), mono: true),
@@ -294,6 +296,7 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
           'has_gps': true,
           'has_first_aid': true,
           'has_fire_extinguisher': true,
+          'tracking_mode': 'NONE',
         },
         fields: (_) => [
           const TrField('vehicle_code', 'Vehicle Code', kind: TrKind.upper, required: true, maxLength: 20, hint: 'e.g. BUS-07', section: 'Vehicle'),
@@ -321,6 +324,10 @@ class _VehiclesScreenState extends State<VehiclesScreen> {
           const TrField('contract_to', 'Contract To', kind: TrKind.date, visibleWhen: _notOwned),
           TrField('purchase_date', 'Purchase Date', kind: TrKind.date, visibleWhen: (v) => !_notOwned(v)),
           TrField('purchase_cost', 'Purchase Cost', kind: TrKind.decimal, visibleWhen: (v) => !_notOwned(v)),
+          // where the bus is during a trip: its tracker, the driver's phone (the crew
+          // app sends it), or nobody (the crew tap Arrived at each stop)
+          const TrField('tracking_mode', 'Followed By', kind: TrKind.choice, required: true, options: _tracking, section: 'Tracking',
+              hint: "Driver's phone: the crew app sends the bus's position during a trip"),
           // which GPS device is on the vehicle is set in the GPS Mapping tab
           const TrField('has_gps', 'GPS', kind: TrKind.toggle, section: 'Safety Fittings'),
           const TrField('has_cctv', 'CCTV', kind: TrKind.toggle),

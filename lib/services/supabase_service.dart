@@ -50,7 +50,25 @@ class SupabaseService {
 
   /// True on the school database: masters (incl. course) in public, shown as
   /// Standard / Section, and no admission type / quota / batch.
-  static bool get isSchoolLayout => _publicMasterTables.contains('feetype');
+  static bool get isSchoolLayout => _publicMasterTables.contains('feetype') || _schoolDatabase;
+
+  /// Set by [probeSchoolDatabase]: the Super Admin opens no institution
+  /// schema, so [setSchema] never works the layout out for it, and its
+  /// screens showed the college words (user, 2026-12-01: "standard wise").
+  static bool _schoolDatabase = false;
+
+  /// Asks the database itself whether it is a school one: a school keeps
+  /// feetype in public, a college does not ("table not found"). A refusal
+  /// (the table is closed to this caller) still means it is there. A network
+  /// error leaves the answer as it was.
+  static Future<void> probeSchoolDatabase() async {
+    try {
+      await client.from('feetype').select().limit(1);
+      _schoolDatabase = true;
+    } on PostgrestException catch (e) {
+      _schoolDatabase = !(e.code == 'PGRST205' || e.code == '42P01');
+    } catch (_) {}
+  }
 
   /// Probe each candidate in the institution schema: a "table not found"
   /// answer means this database keeps it in public. Any other outcome
@@ -84,8 +102,14 @@ class SupabaseService {
 
   // ==================== LICENSE ====================
 
+  /// Widget tests answer the licence check here instead of the server.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String licenseKey)? debugVerifyLicenseKey;
+
   /// Verify a license key against the institutionyear table
   static Future<Map<String, dynamic>> verifyLicenseKey(String licenseKey) async {
+    final fake = debugVerifyLicenseKey;
+    if (fake != null) return fake(licenseKey.trim());
     try {
       final result = await client.rpc('verify_license_key', params: {
         'p_license_key': licenseKey.trim(),
@@ -3313,6 +3337,31 @@ class SupabaseService {
     } catch (e) {
       debugPrint('RPC get_fee_demands_by_class failed: $e');
       return [];
+    }
+  }
+
+  /// Each demand line's paid / pending / fine for one section, counted the
+  /// way the section summary counts them (get_fee_demand_line_figures): the
+  /// fee part paid less an online payment still being reconciled, the balance
+  /// plus that payment, and the fines collected on its receipts. Keyed by
+  /// dem_id; empty when the database does not have the function yet.
+  static Future<Map<int, Map<String, double>>> getFeeDemandLineFigures(int insId, String className) async {
+    try {
+      final rows = await client.rpc('get_fee_demand_line_figures', params: {'p_ins_id': insId, 'p_stuclass': className});
+      final out = <int, Map<String, double>>{};
+      for (final r in (rows as List? ?? const [])) {
+        final id = (r['dem_id'] as num?)?.toInt();
+        if (id == null) continue;
+        out[id] = {
+          'paid': (r['paid'] as num?)?.toDouble() ?? 0,
+          'pending': (r['pending'] as num?)?.toDouble() ?? 0,
+          'fine': (r['fine'] as num?)?.toDouble() ?? 0,
+        };
+      }
+      return out;
+    } catch (e) {
+      debugPrint('RPC get_fee_demand_line_figures failed: $e');
+      return {};
     }
   }
 

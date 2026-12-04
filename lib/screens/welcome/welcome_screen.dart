@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import '../../utils/app_routes.dart';
 import '../../utils/auth_provider.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/friendly_error.dart';
+import '../../widgets/ask_office_dialog.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 
@@ -145,7 +147,11 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       if (resp.status >= 400) {
         setState(() {
           _fpLoading = false;
-          _fpError = data is Map ? (data['error']?.toString() ?? 'Server error (${resp.status})') : 'Server error (${resp.status})';
+          _fpError = isMissingEdgeFunction(null, status: resp.status)
+              ? kResetNotSetUp
+              : data is Map
+                  ? (data['error']?.toString() ?? 'Server error (${resp.status})')
+                  : 'Server error (${resp.status})';
         });
         return;
       }
@@ -164,7 +170,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     } catch (e) {
       setState(() {
         _fpLoading = false;
-        _fpError = friendlyError(e);
+        _fpError = isMissingEdgeFunction(e) ? kResetNotSetUp : friendlyError(e);
       });
     }
   }
@@ -401,7 +407,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     final card = Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 40),
-        child: FadeIn(duration: const Duration(milliseconds: 400), child: _card(width: cardW, isMobile: isMobile)),
+        child: FadeIn(duration: const Duration(milliseconds: 400), child: _card(width: cardW, isMobile: isMobile, brand: !wide)),
       ),
     );
     return Scaffold(
@@ -432,7 +438,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
           errorBuilder: (_, __, ___) => const ColoredBox(color: AppColors.loginBg),
         ),
         // overall softening
-        ColoredBox(color: AppColors.loginBg.withValues(alpha: 0.28)),
+        ColoredBox(color: AppColors.loginBg.withValues(alpha: 0.16)),
         // the wash behind the headline, fading out towards the school
         DecoratedBox(
           decoration: BoxDecoration(
@@ -537,21 +543,22 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
                   style: AppFonts.body(size: 13, weight: FontWeight.w800, color: AppColors.loginBrandInk, letterSpacing: 2.6)),
             ]),
             const SizedBox(height: 26),
-            Text.rich(
-              TextSpan(children: [
-                TextSpan(
-                  text: 'Run your\ninstitution with\n',
-                  style: AppFonts.heading(
-                      size: 66, weight: FontWeight.w700, color: AppColors.primaryDark, height: 1.08, letterSpacing: -1.2),
-                ),
-                TextSpan(
-                  text: 'clarity.',
-                  style: AppFonts.heading(
-                          size: 66, weight: FontWeight.w700, color: AppColors.loginBrand, height: 1.08, letterSpacing: -1.2)
+            Text(
+              'Run your\ninstitution with',
+              style: AppFonts.heading(size: 66, weight: FontWeight.w700, color: AppColors.primaryDark, height: 1.08, letterSpacing: -1.2),
+            ),
+            // "clarity." with a hand-drawn marigold stroke under it
+            Stack(clipBehavior: Clip.none, children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  'clarity.',
+                  style: AppFonts.heading(size: 66, weight: FontWeight.w700, color: AppColors.loginBrand, height: 1.08, letterSpacing: -1.2)
                       .copyWith(fontStyle: FontStyle.italic),
                 ),
-              ]),
-            ),
+              ),
+              const Positioned(left: 4, right: 10, bottom: 0, height: 18, child: CustomPaint(painter: _SwashPainter(AppColors.gold))),
+            ]),
             const SizedBox(height: 26),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
@@ -562,12 +569,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
             ),
             const SizedBox(height: 30),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
+              constraints: const BoxConstraints(maxWidth: 520),
               child: Wrap(spacing: 14, runSpacing: 14, children: [
-                _chip('teacher', 'Admissions'),
-                _chip('receipt-item', 'Fees & Receipts'),
-                _chip('profile-2user', 'Students & Staff'),
-                _chip('chart', 'Reports'),
+                _feature('teacher', 'Admissions', 'Enquiry to enrolment', AppColors.primary),
+                _feature('receipt-item', 'Fees & Receipts', 'Collect, receipt, reconcile', AppColors.goldDark),
+                _feature('profile-2user', 'Students & Staff', 'Attendance and transport', AppColors.teal),
+                _feature('chart', 'Reports', 'Day book to DCB in a click', AppColors.info),
               ]),
             ),
           ],
@@ -576,18 +583,39 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     );
   }
 
-  Widget _chip(String icon, String label) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.loginLine),
+  /// A glass tile: the area's icon on a tile in its colour, its name and a line.
+  Widget _feature(String icon, String title, String line, Color tone) => ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+          child: Container(
+            width: 253,
+            padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.62),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+            ),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: tone.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(11)),
+                child: AppIcon.linear(icon, size: 20, color: tone),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(title,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: AppFonts.body(size: 15, weight: FontWeight.w700, color: AppColors.loginInk)),
+                  const SizedBox(height: 2),
+                  Text(line, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppFonts.body(size: 12.5, color: AppColors.loginInk2)),
+                ]),
+              ),
+            ]),
+          ),
         ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          AppIcon.linear(icon, size: 20, color: AppColors.primaryDark),
-          const SizedBox(width: 12),
-          Text(label, style: AppFonts.body(size: 15.5, weight: FontWeight.w600, color: AppColors.loginInk)),
-        ]),
       );
 
   /// Copyright + version, and the live server status (tap to retry when down).
@@ -641,17 +669,37 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       ],
     ]);
     if (stacked) return Column(mainAxisSize: MainAxisSize.min, children: [statusChip, const SizedBox(height: 6), copy]);
-    return Row(mainAxisSize: MainAxisSize.min, children: [copy, const SizedBox(width: 26), statusChip]);
+    // on a glass pill, readable over any part of the painting
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.85)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [copy, const SizedBox(width: 22), statusChip]),
+        ),
+      ),
+    );
   }
 
   // ─── The card ───────────────────────────────────────────────────────────────
 
-  Widget _card({required double width, required bool isMobile}) {
+  /// The sign-in card (2026-11-30, user: "login screen attractive"): frosted
+  /// glass over the painting (it glows softly through), a teal -> marigold
+  /// strip along the top, the wave and cap at the foot. [brand]: the FIT
+  /// School mark inside the card -- only when the left column (which has it)
+  /// is not shown.
+  Widget _card({required double width, required bool isMobile, bool brand = true}) {
+    const r = 26.0;
     return Container(
       width: width,
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(r),
         boxShadow: [
           BoxShadow(
               color: AppColors.primaryDark.withValues(alpha: 0.35),
@@ -662,18 +710,35 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(isMobile ? 24 : 42, 26, isMobile ? 24 : 42, 0),
-            child: AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              alignment: Alignment.topCenter,
-              child: _formColumn(isMobile: isMobile),
+        borderRadius: BorderRadius.circular(r),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.86),
+              borderRadius: BorderRadius.circular(r),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.9), width: 1.2),
             ),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              // the strip: teal into marigold
+              Container(
+                height: 5,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(colors: [AppColors.primaryDark, AppColors.primary, AppColors.gold]),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(isMobile ? 24 : 42, brand ? 22 : 30, isMobile ? 24 : 42, 0),
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  alignment: Alignment.topCenter,
+                  child: _formColumn(isMobile: isMobile, brand: brand),
+                ),
+              ),
+              _cardFoot(),
+            ]),
           ),
-          _cardFoot(),
-        ]),
+        ),
       ),
     );
   }
@@ -696,9 +761,27 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         ]),
       );
 
-  Widget _heading(String title, String sub) => Column(
+  /// "GOOD MORNING" / AFTERNOON / EVENING by the clock.
+  String get _greeting {
+    final h = DateTime.now().hour;
+    return h < 12 ? 'GOOD MORNING' : (h < 17 ? 'GOOD AFTERNOON' : 'GOOD EVENING');
+  }
+
+  Widget _heading(String title, String sub, {bool greet = false}) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (greet) ...[
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Container(width: 22, height: 2, color: AppColors.gold),
+              const SizedBox(width: 10),
+              Text(_greeting,
+                  key: const ValueKey('login-greeting'),
+                  style: AppFonts.body(size: 12, weight: FontWeight.w800, color: AppColors.loginBrandInk, letterSpacing: 2.4)),
+              const SizedBox(width: 10),
+              Container(width: 22, height: 2, color: AppColors.gold),
+            ]),
+            const SizedBox(height: 8),
+          ],
           Text(title,
               textAlign: TextAlign.center,
               style: AppFonts.heading(size: 30, weight: FontWeight.w700, color: AppColors.primaryDark, height: 1.1)),
@@ -707,10 +790,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         ],
       );
 
-  Widget _formColumn({required bool isMobile}) {
+  Widget _formColumn({required bool isMobile, bool brand = true}) {
     final head = [
-      Center(child: _brand(logo: 52, title: 26)),
-      const SizedBox(height: 14),
+      if (brand) ...[
+        Center(child: _brand(logo: 52, title: 26)),
+        const SizedBox(height: 14),
+      ],
     ];
     if (_showForgotPassword) {
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
@@ -728,7 +813,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           ...head,
-          _heading('Sign In', _isSuperAdmin ? 'Super Admin access to every institution' : 'Access your school account'),
+          _heading('Sign In', _isSuperAdmin ? 'Super Admin access to every institution' : 'Access your school account', greet: true),
           const SizedBox(height: 16),
           _tabs(isMobile),
           const SizedBox(height: 14),
@@ -1225,6 +1310,27 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       focusedErrorBorder: b(AppColors.error),
     );
   }
+}
+
+/// A hand-drawn brush stroke under a word: a slightly rising curve, thick in
+/// the middle and thin at the ends.
+class _SwashPainter extends CustomPainter {
+  final Color color;
+  const _SwashPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final path = Path()
+      ..moveTo(0, h * 0.72)
+      ..quadraticBezierTo(w * 0.45, h * 0.18, w, h * 0.30)
+      ..quadraticBezierTo(w * 0.5, h * 0.42, w * 0.06, h * 0.95)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color.withValues(alpha: 0.85));
+  }
+
+  @override
+  bool shouldRepaint(_SwashPainter old) => old.color != color;
 }
 
 /// The mint wave along the foot of the sign-in card.

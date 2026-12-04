@@ -258,6 +258,36 @@ class AdmissionService {
     required String className,
     required String stuadmno,
     String? allocatedBy,
+  }) async =>
+      (await allocate(admId: admId, className: className, stuadmno: stuadmno, allocatedBy: allocatedBy)).stuId;
+
+  /// After [placed] school students were placed (Fast Admission, Section
+  /// Allocation): what happened to their fees, for the save message. [fees]
+  /// is the sum of [allocate]'s feesRaised, [known] false when the server
+  /// reported none (an older server: no fees were created).
+  static String placedFeesNote({required int placed, required int fees, required bool known}) {
+    final who = placed == 1 ? 'The student' : 'The $placed students';
+    if (!known) {
+      return '$who got no fee demand: add their fees from Fee Collection -> Fee Definition or Fee Demand Import.';
+    }
+    if (fees == 0) {
+      return '$who got no regular fees: none are set for their sections (Fee Master -> Section Fee Demand), '
+          'or they already have them.';
+    }
+    return '$fees regular fee ${fees == 1 ? 'demand is' : 'demands are'} ready to collect. '
+        'Optional fees (e.g. Bus Fee) are added from Fee Collection -> Fee Definition.';
+  }
+
+  /// [allocateClass], plus what the server raised for the new student. On a
+  /// school the server also creates the student's REGULAR fees for the whole
+  /// year, approved (school_new_student_fees.sql, 2026-12-02): [feesRaised]
+  /// is how many (null = an older server that raises none), [feesError] why
+  /// they were not raised (the student is placed all the same).
+  static Future<({int stuId, int? feesRaised, String? feesError})> allocate({
+    required int admId,
+    required String className,
+    required String stuadmno,
+    String? allocatedBy,
   }) async {
     final schema = SupabaseService.currentSchema;
     if (schema == null || schema.isEmpty) {
@@ -295,6 +325,12 @@ class AdmissionService {
     );
     final map = result is Map ? Map<String, dynamic>.from(result) : <String, dynamic>{};
     final stuId = map['stu_id'];
-    return stuId is int ? stuId : int.tryParse(stuId?.toString() ?? '') ?? 0;
+    final fees = map['fees_raised'];
+    final err = map['fees_error']?.toString().trim();
+    return (
+      stuId: stuId is int ? stuId : int.tryParse(stuId?.toString() ?? '') ?? 0,
+      feesRaised: fees is num ? fees.toInt() : int.tryParse(fees?.toString() ?? ''),
+      feesError: err == null || err.isEmpty ? null : err,
+    );
   }
 }

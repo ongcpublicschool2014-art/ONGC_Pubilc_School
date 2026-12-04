@@ -96,12 +96,36 @@ class AppColors {
   static const Color menuActiveBg = primary; // selected item: solid teal pill
   static const Color menuActiveText = onPrimary; // light text / icon on it
   static const Color menuActiveEdge = gold; // its marigold left bar
-  static const Color menuOpenBg = Color(0xFFE8F3F0); // an open group
+  static const Color menuOpenBg = Color(0xFFE8F3F0); // hover tint inside an open group's card tray
   static const Color menuSubActiveBg = primary; // selected sub-item: solid teal too
   static const Color menuSubActive = onPrimary;
   static const Color menuTreeLine = primaryLine;
   static const Color menuBrandFit = primaryDark; // "FIT"
   static const Color menuBrandSchool = goldDark; // "School" (as on the sign-in screen)
+  // "Menu attraction" (user, 2026-11-26): same light menu, livelier.
+  static const Color menuActiveBgEnd = primaryDark; // selected pill: teal -> deep teal
+  static const Color menuHoverBg = card; // a row under the mouse lifts onto a card
+  static const Color menuTrayBg = card; // an open group sits in a card tray
+  static const Color menuTrayLine = line;
+
+  /// Icon-tile colour of each menu group: a soft tile with the icon in this
+  /// colour, filled solid under the mouse.
+  static const Map<String, Color> menuTones = {
+    'MAIN MENU': primary,
+    'INSTITUTIONS': teal, // Super Admin menu
+    'ADMISSION': goldDark,
+    'STUDENTS': teal,
+    'STAFF': info,
+    'ATTENDANCE': primary,
+    'FEES': goldDark,
+    'TRANSPORT': teal,
+    'TC': error,
+    'REPORTS': info,
+    'BANKING': primary,
+    'SETUP': ink2,
+    'GENERAL': error,
+  };
+  static Color menuTone(String section) => menuTones[section] ?? primary;
 
   // ── Dashboard "Classic, polished" (2026-10-31) ──────────────────────────
   // Layout from DBA/redesign/DASHBOARD_CLASSIC_POLISHED_HANDOFF.md; colours

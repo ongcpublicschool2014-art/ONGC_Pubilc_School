@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:animate_do/animate_do.dart';
-import 'package:cryptography/cryptography.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../services/pc_code_file.dart';
+import '../../widgets/ask_office_dialog.dart';
 import '../../config/device_code_key.dart';
 import '../../services/device_service.dart';
 import '../../services/supabase_service.dart';
@@ -16,18 +16,6 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/peacock_backdrop.dart';
 import '../../widgets/app_dropdown_field.dart';
-
-/// Pull a clean, human-readable message out of whatever an Edge Function
-/// call threw — FunctionException wraps the server's {"error": "..."}
-/// body, everything else falls back to a generic line.
-String _friendlyError(Object e) {
-  if (e is FunctionException) {
-    final d = e.details;
-    if (d is Map && d['error'] != null) return d['error'].toString();
-    return 'Server error (${e.status}). Please try again.';
-  }
-  return 'Could not reach the server. Check your connection and try again.';
-}
 
 /// First-launch gate. Two tabs:
 ///   1. Enter Code  — user types the code emailed by the office.
@@ -107,27 +95,9 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
     super.dispose();
   }
 
-  /// AES-256-GCM decrypt of the encrypted device-code payload. The blob
-  /// is base64( 12-byte IV || ciphertext || 16-byte GCM tag ) — the
-  /// layout produced by the request-device-code Edge Function.
-  Future<String> _decryptPayload(String b64) async {
-    final combined = base64Decode(b64);
-    final iv = combined.sublist(0, 12);
-    final rest = combined.sublist(12);
-    final tag = rest.sublist(rest.length - 16);
-    final cipherText = rest.sublist(0, rest.length - 16);
-    final algorithm = AesGcm.with256bits();
-    final secretKey = SecretKey(base64Decode(DeviceCodeKey.base64Key));
-    final clear = await algorithm.decrypt(
-      SecretBox(cipherText, nonce: iv, mac: Mac(tag)),
-      secretKey: secretKey,
-    );
-    return utf8.decode(clear);
-  }
-
-  /// Import the activation code from the file the office sends. The file
-  /// holds an AES-encrypted payload (or plain JSON for older codes);
-  /// either way we pull the `code` field, fill it in, and activate.
+  /// Import the activation code from the file the office sends (the
+  /// attached .json, or the email saved as a file); see
+  /// [activationCodeFromFile]. Fills the code in and activates.
   Future<void> _importCode() async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -147,33 +117,13 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
         return;
       }
 
-      content = content.trim();
-      // The office email fences the encrypted block between markers.
-      // Extract it if present; otherwise use the whole file content.
-      const begin = '-----BEGIN ACTIVATION-----';
-      const end = '-----END ACTIVATION-----';
-      final bi = content.indexOf(begin);
-      final ei = content.indexOf(end);
-      String blob = (bi != -1 && ei != -1 && ei > bi)
-          ? content.substring(bi + begin.length, ei).trim()
-          : content;
-
-      // Plain JSON (legacy / no key) starts with '{'; otherwise it's an
-      // AES-encrypted base64 blob that we decrypt first.
-      String jsonStr;
-      if (blob.startsWith('{')) {
-        jsonStr = blob;
-      } else {
-        jsonStr = await _decryptPayload(blob);
-      }
-
-      final decoded = jsonDecode(jsonStr);
-      final code = (decoded is Map ? decoded['code'] : null)?.toString();
-      if (code == null || code.trim().isEmpty) {
+      final code = await activationCodeFromFile(content, DeviceCodeKey.base64Key);
+      if (!mounted) return;
+      if (code == null) {
         setState(() => _activateError = 'No activation code found in the file');
         return;
       }
-      _codeController.text = code.trim();
+      _codeController.text = code;
       await _activate();
     } catch (e) {
       if (!mounted) return;
@@ -248,13 +198,10 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
       );
       if (!mounted) return;
       if (resp.status >= 400) {
-        final data = resp.data;
-        setState(() {
-          _requesting = false;
-          _requestError = data is Map
-              ? (data['error']?.toString() ?? 'The server could not process the request (error ${resp.status}). Try again in a moment.')
-              : 'The server could not process the request (error ${resp.status}). Try again in a moment.';
-        });
+        // the server could not send it (no email key on a new school's
+        // project ...): the school's own email does it instead
+        setState(() => _requesting = false);
+        await _askOfficeByEmail();
         return;
       }
       setState(() {
@@ -263,11 +210,35 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _requesting = false;
-        _requestError = _friendlyError(e);
-      });
+      setState(() => _requesting = false);
+      // Whatever stopped it (no function or no email key on a new school's
+      // server, no connection ...), the school's own email can still send it
+      // (2026-12-01: "anyways more simple" -- so no email key is needed)
+      await _askOfficeByEmail();
     }
+  }
+
+  /// The PC's details for the FIT School office, ready to email or copy.
+  Future<void> _askOfficeByEmail() async {
+    final isTrust = _selectedInsId == _kTrustSentinel;
+    final insName = isTrust
+        ? _trustName
+        : _institutions.firstWhere((i) => i['ins_id'] == _selectedInsId, orElse: () => const {'insname': null})['insname'] as String?;
+    await showAskOfficeDialog(
+      context,
+      title: 'Ask FIT School for a PC code',
+      intro: 'Please send a code to activate this PC for FIT School:',
+      subject: 'PC code for ${insName ?? 'FIT School'}',
+      keyPrefix: 'device-ask',
+      lines: [
+        'School: ${insName ?? '-'}',
+        'Username: ${_usernameController.text.trim()}',
+        'Mobile: ${_mobileController.text.trim()}',
+        'Email: ${_emailController.text.trim()}',
+        'PC name: ${_machineName ?? '-'}',
+        'Device ID: ${_deviceId ?? '-'}',
+      ],
+    );
   }
 
   /// Field label rendered above each input (the kit label; a trailing
@@ -333,7 +304,7 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
           SizedBox(height: 8.h),
           FadeInDown(
             child: Text(
-              'Enter the activation code, or import the file the office sent you.',
+              'Import the PC code file (.json) the office sent you, or type the code.',
               textAlign: TextAlign.center,
               style: AppUI.muted,
             ),
@@ -445,7 +416,7 @@ class _DeviceActivationScreenState extends State<DeviceActivationScreen>
               Text('Request sent', style: AppUI.cardTitle),
               SizedBox(height: 8.h),
               Text(
-                'The office will email or message your activation code shortly. Switch to the Enter Code tab when you receive it.',
+                'The office will send you a PC code file (.json) shortly. When it arrives, save it, open the Enter Code tab and press Import Code File.',
                 textAlign: TextAlign.center,
                 style: AppUI.muted,
               ),
