@@ -122,11 +122,14 @@ Deno.serve(async (req) => {
       )
 
       // Must match the DLT-approved template registered against
-      // BULKSMS_TEMPLATE_ID exactly — TRAI rejects any deviation.
-      // The same template is reused for password reset; the text is
-      // intentionally generic ("Login User Account creation") because
-      // that's what the regulator approved.
-      const message = `Thanks for Choosing Krishnasamy Institution. OTP for Login User Account creation is: ${otp}.`
+      // BULKSMS_TEMPLATE_ID (1407161157481665461) exactly — TRAI rejects any
+      // deviation. Template: "Thanks for Choosing {#var#}. OTP for {#var#}
+      // User Account creation is: {#var#}." The same template is reused for
+      // password reset; the text is intentionally generic ("Login User
+      // Account creation") because that's what the regulator approved.
+      // FIT School wording, the same as parent-otp (user, 2026-12-03: "sms
+      // template choosing fitschool"; was the college "Krishnasamy Institution").
+      const message = `Thanks for Choosing FIT School. OTP for Login User Account creation is: ${otp}.`
       const url = new URL('http://api.bulksmsgateway.in/sendmessage.php')
       url.searchParams.set('user', Deno.env.get('BULKSMS_USER') ?? '')
       url.searchParams.set('password', Deno.env.get('BULKSMS_PASSWORD') ?? '')
@@ -134,7 +137,7 @@ Deno.serve(async (req) => {
       url.searchParams.set('message', message)
       url.searchParams.set('sender', Deno.env.get('BULKSMS_SENDER') ?? 'TBSTEC')
       url.searchParams.set('type', '3')
-      url.searchParams.set('template_id', Deno.env.get('BULKSMS_TEMPLATE_ID') ?? '')
+      url.searchParams.set('template_id', Deno.env.get('BULKSMS_TEMPLATE_ID') || '1407161157481665461')
 
       const smsRes = await fetch(url.toString())
       const smsBody = await smsRes.text()

@@ -5,7 +5,7 @@ The buses' GPS trackers send their positions to this function, and the parents' 
 ## How a position reaches the map
 
 1. A tracker, its vendor's platform or a Traccar server sends the position here over HTTPS.
-2. This function checks the key and reads the position. The formats it accepts are listed in `../_shared/gps_formats.ts`.
+2. This function checks the key and reads the positions. The layouts it accepts are listed in `../_shared/gps_formats.ts`.
 3. It stores the position through `public.tr_gps_ingest`, using the service role. That database function:
    - finds the tracker by its IMEI,
    - finds the vehicle it is fitted to on that day,
@@ -41,21 +41,39 @@ A position from an IMEI that isn't listed, or that isn't fitted to a vehicle, is
 The address is:
 `https://<ref>.supabase.co/functions/v1/gps-ingest?key=<GPS_INGEST_KEY>`
 
-- **Tracker platforms with "HTTP push" or "data forwarding"** (most vendor platforms): give them the address above. They can either add the position as parameters, for example `&id={imei}&lat={lat}&lon={lng}&timestamp={unixtime}&speed={speed_knots}&bearing={course}`, or post JSON. For speed in km/h, send `speed_kmph=` instead of `speed=`.
-- **Trackers that speak a TCP protocol** (GT06 / Concox, Teltonika, and similar): Supabase can't receive TCP. Run a **Traccar** server for the trackers, then forward from it with these settings in `traccar.xml`:
-  ```
-  <entry key='forward.enable'>true</entry>
-  <entry key='forward.json'>true</entry>
-  <entry key='forward.url'>https://<ref>.supabase.co/functions/v1/gps-ingest?key=<GPS_INGEST_KEY></entry>
-  ```
-- **Traccar Client app on a phone** (for testing, or if a driver's phone is used): set the server URL to the address above, without `?key=`, and add the key as the header `x-gps-key`. If the app can't add headers, keep `?key=...` in the URL.
+Every school has its own address and key. Any tracker brand works in one of these ways:
+
+- **The tracker's own platform** (its app or website), if it has "HTTP push", "data forwarding" or a "webhook": give it the address above. No extra server is needed. Since 2026-12-04, the function reads nearly any layout:
+  - JSON, form fields, or JSON text inside a form field;
+  - one position or a list of them, nested as deep as the platform likes;
+  - the tracker id anywhere around the position, or `&imei=` added to the address.
+
+  Field names are matched loosely; see the lists in `../_shared/gps_formats.ts`. Coordinates can be:
+  - degrees, or degrees with N/S/E/W;
+  - millionths of a degree;
+  - NMEA `ddmm.mmmm`;
+  - `"lat,lon"` in one field, or GeoJSON.
+
+  Two optional settings in the address:
+  - `&speed_unit=kmh|knots|mps|mph` sets the unit of a plain `speed` field. The default is km/h, or knots for OsmAnd parameters.
+  - `&tz=+05:30` sets the zone of times sent without one. Without it, such a time is read as UTC, unless that would put it in the future; then it's read as India time.
+- **Traccar Client app on a phone:** set the server URL to the address above, and set the device identifier to the IMEI typed in GPS Devices.
+- **Trackers that can only send to an IP address and port** (GT06/Concox, Teltonika and similar): Supabase can't receive those. The school runs the free Traccar gateway, which forwards here. See [gps-gateway/README.md](../../../gps-gateway/README.md) for the one-file setups, Windows PC or Linux server.
+
+If a platform can't put `?key=` in the address, the key can also come from any of these:
+- the `x-gps-key` or `x-api-key` header;
+- `Authorization: Bearer <key>`, or basic auth with the key as the user or password (not yet tried on Supabase);
+- the end of the address: `.../gps-ingest/<key>`;
+- a `key` field in the body.
+
+The key is never stored.
 
 ## Replies
 
 | Status | Meaning |
 |---|---|
 | 200 | `{"received", "stored", "live", "skipped": [{"imei", "reason"}]}`: some positions may have been skipped, with the reason. |
-| 400 | No position found in the request (it needs an id or IMEI, plus lat and lon). |
+| 400 | No position found in the request: it needs a tracker id or IMEI, plus a latitude and longitude. `fields_seen` lists the field names that came (never their values). Send that list to the developer to add a new platform's names. The same list is in the function's logs. |
 | 401 | The key is wrong or missing. |
 | 503 | `GPS_INGEST_KEY` isn't set on the project. |
 

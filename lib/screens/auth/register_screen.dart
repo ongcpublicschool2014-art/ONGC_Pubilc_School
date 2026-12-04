@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../widgets/ask_office_dialog.dart';
 import '../../utils/app_theme.dart';
 import '../../services/supabase_service.dart';
 import '../../services/device_service.dart';
@@ -74,7 +75,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   DateTime? _yearStartDate;
   DateTime? _yearEndDate;
   // The label and the end date follow the start date until changed by hand.
-  bool _yearLabelAuto = true;
   bool _yearEndAuto = true;
 
   // Step 3: Account Setup
@@ -129,7 +129,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _yearStartDate = DateTime(y, 6, 1);
     _yearEndDate = DateTime(y + 1, 5, 31);
     _yearLabelController.text = '$y-${y + 1}';
-    _yearLabelAuto = true;
     _yearEndAuto = true;
   }
 
@@ -321,8 +320,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ok(_vRequiredMax(_institutionCodeController.text, 10, 'School code')) &&
             ok(_vEmail(_emailController.text)) &&
             ok(_vMobile10(_mobileNumberController.text)) &&
-            ok(_vOptionalMax(_authorizedUsernameController.text, 50, 'Authorized person')) &&
-            ok(_vOptionalMax(_designationController.text, 30, 'Designation')) &&
+            // both required (user, 2026-12-01: "authorised and designation mandatory")
+            ok(_vRequiredMax(_authorizedUsernameController.text, 50, 'Authorized person')) &&
+            ok(_vRequiredMax(_designationController.text, 30, 'Designation')) &&
             (_editMode || ok(_vLicence(_activationCodeController.text)));
       case 1:
         return ok(_vRequiredMax(_address1Controller.text, 60, 'Address')) &&
@@ -502,14 +502,39 @@ class _RegisterScreenState extends State<RegisterScreen> {
         );
       }
     } catch (e) {
+      // A new school's own database has no Edge Functions yet (the setup
+      // script makes only the database), so at first setup the request
+      // cannot go from here: hand the details over to send by email instead
+      // (user, 2026-12-01, "Could not send request" on a new project).
+      debugPrint('request-activation-code: $e');
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('Could not send request. ${friendlyError(e)}'), backgroundColor: AppColors.error),
-        );
+        setState(() => _requestingCode = false);
+        await _askOfficeByEmail();
       }
     } finally {
       if (mounted) setState(() => _requestingCode = false);
     }
+  }
+
+  /// The school's details for the FIT School office, ready to email or copy.
+  Future<void> _askOfficeByEmail() async {
+    final name = _institutionNameController.text.trim();
+    final contact = _authorizedUsernameController.text.trim();
+    final designation = _designationController.text.trim();
+    await showAskOfficeDialog(
+      context,
+      title: 'Ask FIT School for a licence code',
+      intro: 'Please send a FIT School licence code for:',
+      subject: 'Licence code for $name',
+      keyPrefix: 'register-ask',
+      lines: [
+        'School: $name',
+        if (_institutionCodeController.text.trim().isNotEmpty) 'School code: ${_institutionCodeController.text.trim()}',
+        if (contact.isNotEmpty) 'Contact: $contact${designation.isEmpty ? '' : ' ($designation)'}',
+        if (_mobileNumberController.text.trim().isNotEmpty) 'Mobile: ${_mobileNumberController.text.trim()}',
+        'Email: ${_emailController.text.trim()}',
+      ],
+    );
   }
 
   Future<void> _validateActivationCode() async {
@@ -784,7 +809,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (_yearEndAuto || _yearEndDate == null || !_yearEndDate!.isAfter(picked)) {
         _yearEndDate = DateTime(picked.year + 1, picked.month, picked.day - 1);
       }
-      if (_yearLabelAuto) _yearLabelController.text = '${picked.year}-${picked.year + 1}';
+      // the label is the start date's year and the next (user, 2026-12-01:
+      // "year label cannot edit")
+      _yearLabelController.text = '${picked.year}-${picked.year + 1}';
     });
   }
 
@@ -1187,12 +1214,52 @@ class _RegisterScreenState extends State<RegisterScreen> {
         SizedBox(height: 14.h),
         _formRow(context, [
           _text('Authorized Person', _authorizedUsernameController, 'Who signs for the school',
-              key: 'register-authorized', icon: 'user', validator: (v) => _vOptionalMax(v, 50, 'Authorized person')),
-          _text('Designation', _designationController, 'e.g. Correspondent',
-              key: 'register-designation', validator: (v) => _vOptionalMax(v, 30, 'Designation')),
+              key: 'register-authorized', required: true, icon: 'user', validator: (v) => _vRequiredMax(v, 50, 'Authorized person')),
+          _authorizedDesignation(),
           _yesNo('Recognized', _institutionRecognized, (v) => setState(() => _institutionRecognized = v)),
         ]),
       ]);
+
+  /// Who usually signs for a school (user, 2026-12-01: "designation drop
+  /// down"), in [_designationController] as before.
+  static const _authorizedDesignations = [
+    'Correspondent', 'Chairman', 'Secretary', 'President', 'Director',
+    'Managing Trustee', 'Principal', 'Head Master', 'Administrator',
+  ];
+
+  /// The authorized person's designation (required), picked from a list; a
+  /// school edited later keeps its own word even if the list does not have it.
+  Widget _authorizedDesignation() {
+    final saved = _designationController.text.trim();
+    final options = [..._authorizedDesignations, if (saved.isNotEmpty && !_authorizedDesignations.contains(saved)) saved];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _fieldLabel('Designation *'),
+      // no fixed height: "Select a designation" shows under it, as a text
+      // field's message does
+      SizedBox(
+        child: AppDropdownField<String>(
+          key: const ValueKey('register-designation'),
+          initialValue: saved.isEmpty ? null : saved,
+          // fills the field and shortens a long word, so a narrow window never overflows
+          isExpanded: true,
+          dropdownColor: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          elevation: 6,
+          decoration: _inputDec('Select designation', filled: saved.isNotEmpty).copyWith(
+            prefixIcon: const AppIcon.linear('personalcard', size: 16, color: AppColors.textLight),
+          ),
+          icon: const Icon(Icons.arrow_drop_down, color: AppColors.textLight),
+          style: AppUI.fieldText(context),
+          items: [for (final d in options) DropdownMenuItem(value: d, child: Text(d, style: AppUI.fieldText(context)))],
+          selectedItemBuilder: (context) =>
+              [for (final d in options) Align(alignment: Alignment.centerLeft, child: Text(d, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.fieldText(context)))],
+          onChanged: (v) => setState(() => _designationController.text = v ?? ''),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          validator: (v) => v == null || v.isEmpty ? 'Select a designation' : null,
+        ),
+      ),
+    ]);
+  }
 
   /// The licence code, checked before anything else.
   Widget _licencePanel() {
@@ -1359,22 +1426,32 @@ class _RegisterScreenState extends State<RegisterScreen> {
   // ── step 3: the academic year ─────────────────────────────────────────────
   Widget _stepYear() {
     final days = _yearStartDate == null || _yearEndDate == null ? null : _yearEndDate!.difference(_yearStartDate!).inDays + 1;
+    // A new school's label is never typed: it is the start date's year and the
+    // next one; put right after this frame if it was ever left different.
+    final derived = _yearStartDate == null ? '' : '${_yearStartDate!.year}-${_yearStartDate!.year + 1}';
+    if (!_editMode && _yearLabelController.text != derived) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _editMode) return;
+        setState(() => _yearLabelController.text = derived);
+        // a read-only field never re-checks itself: clear an old "Enter the
+        // year label" now that it is filled
+        _formKeys[_currentStep].currentState?.validate();
+      });
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       _note(_editMode
           ? 'The school\'s data, receipts and reports are kept under this year, so it cannot be changed here.'
-          : 'The school\'s data, receipts and reports are kept under this year, so it cannot be changed after setup. The label follows the start date.'),
+          : 'The school\'s data, receipts and reports are kept under this year, so it cannot be changed after setup. The year label is set from the start date.'),
       SizedBox(height: 18.h),
       _formRow(context, [
         _dateField('Starts On', _yearStartDate == null ? null : _formatDate(_yearStartDate!), 'Select the start date', _editMode ? null : _pickYearStart,
             key: 'register-year-start', required: !_editMode, validator: _editMode ? null : _vYearStart),
         _dateField('Ends On', _yearEndDate == null ? null : _formatDate(_yearEndDate!), 'Select the end date', _editMode ? null : _pickYearEnd,
             key: 'register-year-end', required: !_editMode, validator: _editMode ? null : _vYearEnd),
-        _text('Year Label', _yearLabelController, 'e.g. 2026-2027',
+        _text('Year Label', _yearLabelController, 'Set from the start date',
             key: 'register-year-label',
-            required: !_editMode,
-            locked: _editMode,
-            formatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')), LengthLimitingTextInputFormatter(9)],
-            onChanged: (_) => _yearLabelAuto = false,
+            locked: true,
+            help: _editMode ? null : 'Set from the start date',
             validator: _editMode ? null : _vYearLabel),
       ]),
       if (days != null && days > 0) ...[

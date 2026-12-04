@@ -87,6 +87,7 @@ import '../admission/admission_master_screen.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/student_avatar.dart';
+import '../../widgets/menu_parts.dart';
 import '../../widgets/update_dialog.dart';
 import '../../utils/friendly_error.dart';
 import '../../services/pending_collection_sweep.dart';
@@ -973,7 +974,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final highlight = containsSelected;
     return Padding(
       padding: EdgeInsets.only(bottom: inTray ? 0 : 7.h),
-      child: _MenuHover(builder: (hovered) => Material(
+      child: MenuHover(builder: (hovered) => Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
@@ -1001,7 +1002,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             child: Row(
               children: [
-                _MenuIconTile(
+                MenuIconTile(
                   icon: icon,
                   tone: AppColors.menuTone(section),
                   size: 30.w,
@@ -1116,7 +1117,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _navRail(false),
           SizedBox(width: 2.w),
           Expanded(
-            child: _MenuHover(builder: (hovered) => Material(
+            child: MenuHover(builder: (hovered) => Material(
               color: Colors.transparent,
               child: InkWell(
                 key: ValueKey('nav-group-$key'),
@@ -1250,7 +1251,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final iconSize = (MediaQuery.of(context).size.width <= 1366 ? 18.sp : 20.sp) - (sub ? 3 : 0);
 
-    final content = _MenuHover(builder: (hovered) => Builder(builder: (tileCtx) => Material(
+    final content = MenuHover(builder: (hovered) => Builder(builder: (tileCtx) => Material(
             color: Colors.transparent,
             child: InkWell(
               // Mouse-only: never take keyboard focus, so Tab in a form never
@@ -1313,7 +1314,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       // Top-level rows: the group's coloured icon tile. Fixed
                       // size when collapsed so tile + padding always fit the
                       // 78px rail (avoids a RenderFlex overflow).
-                      _MenuIconTile(
+                      MenuIconTile(
                         icon: item.unselectedIcon ?? item.icon,
                         tone: AppColors.menuTone(item.section),
                         size: collapsed ? 36.0 : 30.w,
@@ -2126,75 +2127,6 @@ class _DashedLinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DashedLinePainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// Tells a menu row whether the mouse is on it, so the row can lift onto a
-/// card. Kept per row: hovering never rebuilds the whole dashboard.
-class _MenuHover extends StatefulWidget {
-  final Widget Function(bool hovered) builder;
-  const _MenuHover({required this.builder});
-
-  @override
-  State<_MenuHover> createState() => _MenuHoverState();
-}
-
-class _MenuHoverState extends State<_MenuHover> {
-  bool _on = false;
-
-  @override
-  Widget build(BuildContext context) => MouseRegion(
-        onEnter: (_) => setState(() => _on = true),
-        onExit: (_) => setState(() => _on = false),
-        child: widget.builder(_on),
-      );
-}
-
-/// The coloured icon tile in front of a top-level menu row: a soft tile in
-/// the group's colour, filled solid under the mouse, and a light glassy
-/// tile on the teal pill of the open page.
-class _MenuIconTile extends StatelessWidget {
-  final String icon;
-  final Color tone;
-  final double size;
-  final double iconSize;
-  final bool active;
-  final bool hovered;
-
-  const _MenuIconTile({
-    required this.icon,
-    required this.tone,
-    required this.size,
-    required this.iconSize,
-    required this.active,
-    required this.hovered,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final filled = active || hovered;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: active
-            ? AppColors.onPrimary.withValues(alpha: 0.16)
-            : (hovered ? tone : tone.withValues(alpha: 0.12)),
-        borderRadius: BorderRadius.circular(size * 0.3),
-        border: Border.all(
-          color: active ? AppColors.onPrimary.withValues(alpha: 0.28) : tone.withValues(alpha: hovered ? 0 : 0.18),
-        ),
-      ),
-      child: AppIcon(
-        icon,
-        style: AppIconStyle.linear,
-        size: iconSize,
-        color: filled ? AppColors.onPrimary : tone,
-      ),
-    );
-  }
 }
 
 /// The dashed tree line in the sidebar that links a group's sub-items.

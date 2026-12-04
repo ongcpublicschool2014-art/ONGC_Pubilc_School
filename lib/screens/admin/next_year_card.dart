@@ -11,11 +11,32 @@ import '../../utils/friendly_error.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 
+/// The year the picked dates make: the start's year - the end's year.
+String nextYearLabel(DateTime start, DateTime end) => '${start.year}-${end.year}';
+
+/// What is wrong with the picked dates, or null. The server only creates the
+/// year right after the current one ([expected], e.g. 2027-2028), lasting
+/// about twelve months (create_next_year_secure: 300 to 400 days).
+/// user, 2026-12-03: "year label not changing when date changed".
+String? nextYearDateProblem({required String expected, required String current, required DateTime start, required DateTime end}) {
+  if (!end.isAfter(start)) return 'The End Date must be after the Start Date.';
+  final made = nextYearLabel(start, end);
+  if (made != expected) {
+    final p = expected.split('-');
+    final hint = p.length == 2 ? ' Pick a Start Date in ${p[0]} and an End Date in ${p[1]}.' : '';
+    return 'These dates make $made, but Year End needs $expected, the year after $current.$hint';
+  }
+  final days = end.difference(start).inDays;
+  if (days < 300 || days > 400) return 'An academic year runs about twelve months. Check the dates.';
+  return null;
+}
+
 /// Year End Process, when the next academic year is not registered yet:
 /// create it here with an activation code from the office, the same way the
 /// institution was registered. Server side: create_next_year_secure
 /// (school_next_year.sql). [currentYear] is the session's year, e.g.
 /// 2026-2027; [onCreated] reloads Year End, which then offers the new year.
+/// The New Year box shows the year the picked dates make.
 class NextYearCard extends StatefulWidget {
   final String currentYear;
   final VoidCallback onCreated;
@@ -52,6 +73,9 @@ class _NextYearCardState extends State<NextYearCard> {
     _code.dispose();
     super.dispose();
   }
+
+  String? get _dateProblem =>
+      nextYearDateProblem(expected: _next, current: widget.currentYear, start: _start, end: _end);
 
   static String _dmy(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
@@ -110,6 +134,7 @@ class _NextYearCardState extends State<NextYearCard> {
   }
 
   Future<void> _create() async {
+    if (_dateProblem != null) return; // shown under the dates; Create is off
     final code = _code.text.trim();
     if (code.isEmpty) {
       setState(() => _error = 'Enter the activation code the office sent you.');
@@ -343,24 +368,37 @@ class _NextYearCardState extends State<NextYearCard> {
                 '1',
                 'Set academic year details',
                 'Enter the new academic year and date range.',
-                Flex(
-                  direction: _narrow ? Axis.vertical : Axis.horizontal,
-                  // side by side the boxes line up at the bottom, whatever their labels
-                  crossAxisAlignment: _narrow ? CrossAxisAlignment.stretch : CrossAxisAlignment.end,
-                  children: [
-                    _cell(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      AppUI.fieldLabel('New Year'),
-                      InputDecorator(
-                        decoration: AppUI.field(context, '', leadingIcon: 'calendar-tick'),
-                        child: Text(_next, style: AppUI.fieldText(context)),
+                Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Flex(
+                    direction: _narrow ? Axis.vertical : Axis.horizontal,
+                    // side by side the boxes line up at the bottom, whatever their labels
+                    crossAxisAlignment: _narrow ? CrossAxisAlignment.stretch : CrossAxisAlignment.end,
+                    children: [
+                      _cell(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        AppUI.fieldLabel('New Year'),
+                        InputDecorator(
+                          decoration: AppUI.field(context, '', leadingIcon: 'calendar-tick'),
+                          child: Text(nextYearLabel(_start, _end), key: const ValueKey('next-year-label'), style: AppUI.fieldText(context)),
+                        ),
+                      ])),
+                      _narrow ? SizedBox(height: 12.h) : SizedBox(width: 20.w),
+                      _dateBox('Start Date', _start, true),
+                      _narrow ? SizedBox(height: 12.h) : SizedBox(width: 20.w),
+                      _dateBox('End Date', _end, false),
+                    ],
+                  ),
+                  if (_dateProblem != null) ...[
+                    SizedBox(height: 10.h),
+                    Row(key: const ValueKey('next-year-date-problem'), crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(Icons.error_outline, size: 16, color: AppColors.error),
                       ),
-                    ])),
-                    _narrow ? SizedBox(height: 12.h) : SizedBox(width: 20.w),
-                    _dateBox('Start Date', _start, true),
-                    _narrow ? SizedBox(height: 12.h) : SizedBox(width: 20.w),
-                    _dateBox('End Date', _end, false),
+                      SizedBox(width: 6.w),
+                      Expanded(child: Text(_dateProblem!, style: AppUI.body.copyWith(color: AppColors.error))),
+                    ]),
                   ],
-                ),
+                ]),
               ),
               SizedBox(height: 16.h),
 
@@ -427,7 +465,7 @@ class _NextYearCardState extends State<NextYearCard> {
                   width: _compact ? double.infinity : null,
                   height: AppUI.controlHeight(context) + 6,
                   child: ElevatedButton.icon(
-                    onPressed: _creating ? null : _create,
+                    onPressed: _creating || _dateProblem != null ? null : _create,
                     style: AppUI.primary(context),
                     icon: _creating
                         ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))

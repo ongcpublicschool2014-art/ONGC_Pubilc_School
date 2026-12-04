@@ -4,6 +4,7 @@ import 'package:animate_do/animate_do.dart';
 import '../../utils/app_theme.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/friendly_error.dart';
+import '../../widgets/ask_office_dialog.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 
@@ -60,9 +61,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       if (resp.status >= 400) {
         setState(() {
           _isLoading = false;
-          _errorMessage = data is Map
-              ? (data['error']?.toString() ?? 'Server error (${resp.status})')
-              : 'Server error (${resp.status})';
+          _errorMessage = isMissingEdgeFunction(null, status: resp.status)
+              ? kResetNotSetUp
+              : data is Map
+                  ? (data['error']?.toString() ?? 'Server error (${resp.status})')
+                  : 'Server error (${resp.status})';
         });
         return;
       }
@@ -81,7 +84,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     } catch (e) {
       setState(() {
         _isLoading = false;
-        _errorMessage = friendlyError(e);
+        _errorMessage = isMissingEdgeFunction(e) ? kResetNotSetUp : friendlyError(e);
       });
     }
   }
