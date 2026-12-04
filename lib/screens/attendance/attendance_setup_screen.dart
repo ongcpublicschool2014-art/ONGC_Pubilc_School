@@ -1263,6 +1263,8 @@ class _CalendarTabState extends State<_CalendarTab> {
     if (ys.isNotEmpty) {
       _ay = attInt(ys.first['academic_year_id']);
       final today = attParse(widget.l['today']) ?? DateTime.now();
+      // open on the server's month (as Today does), not this PC's clock
+      _month = DateTime(today.year, today.month);
       final s = attParse(ys.first['start_date']);
       final e = attParse(ys.first['end_date']);
       if (s != null && e != null && (today.isBefore(s) || today.isAfter(e))) _month = DateTime(s.year, s.month);
