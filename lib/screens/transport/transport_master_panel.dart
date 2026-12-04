@@ -1172,7 +1172,16 @@ class TrRowAction {
   final String icon;
   final String tooltip;
   final void Function(Map<String, dynamic> row) onTap;
-  const TrRowAction({required this.icon, required this.tooltip, required this.onTap});
+
+  /// The icon colour: each row button has its own (Edit is [AppColors.primary]).
+  final Color color;
+  const TrRowAction({required this.icon, required this.tooltip, required this.onTap, this.color = AppColors.ink2});
+
+  /// Documents (licence, permit, insurance, ...): blue on every transport screen.
+  static const documentsColor = AppColors.teal;
+
+  /// Crew App Login (Transport Staff): purple.
+  static const crewLoginColor = AppColors.info;
 }
 
 /// A searchable table of one entity, with add and edit. Delete is in the
@@ -1348,7 +1357,7 @@ class _TrPanelState extends State<TrPanel> {
                 SizedBox(
                   width: _actionsWidth,
                   child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                    for (final a in widget.rowActions) _iconButton(a.icon, a.tooltip, () => a.onTap(r)),
+                    for (final a in widget.rowActions) _iconButton(a.icon, a.tooltip, () => a.onTap(r), color: a.color),
                     _iconButton('edit-2', 'Edit', () => _edit(r), color: AppColors.primary),
                   ]),
                 ),

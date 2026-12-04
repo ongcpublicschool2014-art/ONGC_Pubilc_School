@@ -3,7 +3,8 @@
 // A tracker platform (or a Traccar server, for trackers that speak a TCP
 // protocol such as GT06) sends each position here over HTTPS:
 //   https://<project>.supabase.co/functions/v1/gps-ingest?key=<GPS_INGEST_KEY>&id=<IMEI>&lat=..&lon=..&timestamp=..&speed=..
-// or POSTs JSON (formats in ../_shared/gps_formats.ts). The device must be in
+// or POSTs JSON or form fields in nearly any layout (since 2026-12-04: any
+// platform's "data forwarding"; see ../_shared/gps_formats.ts). The device must be in
 // Transport > Vehicles > GPS Devices (by IMEI) and on a vehicle in GPS
 // Mapping. Positions go to public.tr_gps_ingest (service role only), which
 // keeps them and moves the vehicle on the parents' School Bus map.
@@ -36,9 +37,13 @@ serve(async (req) => {
 
   const body = req.method === "POST" ? await req.text() : "";
   if (body.length > 1_000_000) return reply(413, { error: "too large" });
-  const { key, positions } = parseRequest(new URL(req.url), req.headers, body);
-  if (!key || !sameKey(key, expected)) return reply(401, { error: "wrong or missing key" });
-  if (positions.length === 0) return reply(400, { error: "no position found (need id/imei, lat, lon)" });
+  const { keys, positions, fields } = parseRequest(new URL(req.url), req.headers, body);
+  if (!keys.some((k) => sameKey(k, expected))) return reply(401, { error: "wrong or missing key" });
+  if (positions.length === 0) {
+    // the field names (never values) show what a new platform sends
+    console.log("gps-ingest: no position in fields", fields.join(", "));
+    return reply(400, { error: "no position found (need a tracker id or IMEI, a latitude and a longitude)", fields_seen: fields });
+  }
 
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const { data, error } = await db.rpc("tr_gps_ingest", { p_positions: positions.slice(0, 500) });

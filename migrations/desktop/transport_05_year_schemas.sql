@@ -200,6 +200,16 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------
+-- A day and a clock time of the school (India) as a moment. The database
+-- runs in UTC, so `p_date + p_time` alone would read 07:00 as 07:00 UTC
+-- (12:30 in India); transport_34 moved the trips made that way.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION transport_core._school_ts(p_date date, p_time time)
+RETURNS timestamptz LANGUAGE sql IMMUTABLE AS $$
+  SELECT (p_date + p_time) AT TIME ZONE 'Asia/Kolkata'
+$$;
+
+-- ---------------------------------------------------------------------
 -- Daily trips from schedules. The year schema is the academic year that
 -- contains p_date for that school. The search_path is pointed at that year
 -- for this call only, so the year tables are named without a schema and the
@@ -208,7 +218,7 @@ END $$;
 CREATE OR REPLACE FUNCTION transport_core.fn_generate_trips(p_inst_id bigint, p_date date)
 RETURNS integer LANGUAGE plpgsql
 SET search_path TO pg_catalog, public AS $$
-DECLARE v_count integer := 0; r record; v_trip bigint; v_label text; v_sch text;
+DECLARE v_count integer := 0; r record; v_trip bigint; v_label text; v_sch text; v_alt bigint;
 BEGIN
   SELECT iy.yrlabel INTO v_label FROM public.institutionyear iy
    WHERE iy.ins_id = p_inst_id AND iy.activestatus = 1
@@ -225,14 +235,35 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM tr_trip t
                         WHERE t.schedule_id = s.schedule_id AND t.trip_date = p_date)
   LOOP
-    INSERT INTO tr_trip(inst_id, schedule_id, route_id, trip_date, direction, vehicle_id,
-                        planned_start_at, planned_end_at)
-    VALUES (r.inst_id, r.schedule_id, r.route_id, p_date, r.direction, r.vehicle_id,
-            p_date + r.planned_start, p_date + r.planned_end)
-    RETURNING trip_id INTO v_trip;
+    -- An alternate vehicle approved for the day (Crew Requests, transport_37)
+    -- runs it; the trip keeps its usual one in original_vehicle_id.
+    v_alt := NULL;
+    IF to_regclass('tr_vehicle_change_request') IS NOT NULL THEN
+      SELECT c.alternate_vehicle_id INTO v_alt FROM tr_vehicle_change_request c
+       WHERE c.original_vehicle_id = r.vehicle_id AND c.status = 'APPROVED'
+         AND p_date BETWEEN c.from_date AND c.to_date
+         AND (c.schedule_ids IS NULL OR r.schedule_id = ANY (c.schedule_ids))
+       ORDER BY c.decided_at DESC NULLS LAST LIMIT 1;
+    END IF;
+
+    -- The schedule's times are the school's clock (India time), not the
+    -- database's (UTC): transport_core._school_ts above.
+    IF v_alt IS NULL THEN
+      INSERT INTO tr_trip(inst_id, schedule_id, route_id, trip_date, direction, vehicle_id,
+                          planned_start_at, planned_end_at)
+      VALUES (r.inst_id, r.schedule_id, r.route_id, p_date, r.direction, r.vehicle_id,
+              transport_core._school_ts(p_date, r.planned_start), transport_core._school_ts(p_date, r.planned_end))
+      RETURNING trip_id INTO v_trip;
+    ELSE
+      EXECUTE 'INSERT INTO tr_trip(inst_id, schedule_id, route_id, trip_date, direction, vehicle_id, original_vehicle_id,
+                                   planned_start_at, planned_end_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING trip_id'
+         INTO v_trip USING r.inst_id, r.schedule_id, r.route_id, p_date, r.direction, v_alt, r.vehicle_id,
+                           transport_core._school_ts(p_date, r.planned_start), transport_core._school_ts(p_date, r.planned_end);
+    END IF;
 
     INSERT INTO tr_trip_stop(trip_id, stop_id, visit_seq, planned_at)
-    SELECT v_trip, ss.stop_id, ss.visit_seq, p_date + ss.planned_time
+    SELECT v_trip, ss.stop_id, ss.visit_seq, transport_core._school_ts(p_date, ss.planned_time)
       FROM tr_trip_schedule_stop ss WHERE ss.schedule_id = r.schedule_id;
 
     INSERT INTO tr_trip_staff(trip_id, staff_id, duty_role)
@@ -316,6 +347,8 @@ BEGIN
     INSERT INTO tr_trip_student (trip_id, enrollment_id, student_id, stop_id, status)
     SELECT r.trip_id, w.enrollment_id, w.student_id, w.stop_id, w.status FROM want w
      WHERE NOT EXISTS (SELECT 1 FROM tr_trip_student ts WHERE ts.trip_id = r.trip_id AND ts.enrollment_id = w.enrollment_id)
+       -- nor a student already riding it another way (added by the crew app, transport_36)
+       AND NOT EXISTS (SELECT 1 FROM tr_trip_student ts WHERE ts.trip_id = r.trip_id AND ts.student_id = w.student_id)
     RETURNING 1
   )
   SELECT (SELECT count(*) FROM gone) + (SELECT count(*) FROM moved) + (SELECT count(*) FROM added) INTO v_rc;
@@ -524,6 +557,8 @@ BEGIN
     EXECUTE format('UPDATE %I.tr_trip SET last_latitude = $2, last_longitude = $3, last_ping_at = $4
                      WHERE trip_id = $1 AND (last_ping_at IS NULL OR last_ping_at < $4)', v_ysch)
       USING v_trip, v_lat, v_lon, v_at;
+    -- the stops the bus reaches and leaves (transport_39)
+    PERFORM transport_core._gps_stops(v_ysch, v_trip, v_lat, v_lon, v_at);
   END IF;
   RETURN jsonb_build_object('ok', true, 'imei', v_imei, 'vehicle_id', v_veh, 'trip_id', v_trip, 'live', v_live > 0);
 END $$;

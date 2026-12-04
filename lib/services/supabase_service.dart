@@ -50,7 +50,25 @@ class SupabaseService {
 
   /// True on the school database: masters (incl. course) in public, shown as
   /// Standard / Section, and no admission type / quota / batch.
-  static bool get isSchoolLayout => _publicMasterTables.contains('feetype');
+  static bool get isSchoolLayout => _publicMasterTables.contains('feetype') || _schoolDatabase;
+
+  /// Set by [probeSchoolDatabase]: the Super Admin opens no institution
+  /// schema, so [setSchema] never works the layout out for it, and its
+  /// screens showed the college words (user, 2026-12-01: "standard wise").
+  static bool _schoolDatabase = false;
+
+  /// Asks the database itself whether it is a school one: a school keeps
+  /// feetype in public, a college does not ("table not found"). A refusal
+  /// (the table is closed to this caller) still means it is there. A network
+  /// error leaves the answer as it was.
+  static Future<void> probeSchoolDatabase() async {
+    try {
+      await client.from('feetype').select().limit(1);
+      _schoolDatabase = true;
+    } on PostgrestException catch (e) {
+      _schoolDatabase = !(e.code == 'PGRST205' || e.code == '42P01');
+    } catch (_) {}
+  }
 
   /// Probe each candidate in the institution schema: a "table not found"
   /// answer means this database keeps it in public. Any other outcome

@@ -20,6 +20,9 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 
+# Shell scripts run on Linux servers
+*.sh text eol=lf
+
 # Binary files
 *.png binary
 *.jpg binary

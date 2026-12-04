@@ -324,14 +324,24 @@ class _ClassAllocationScreenState extends State<ClassAllocationScreen> {
     setState(() => _saving = true);
     var done = 0;
     final failures = <String>[];
+    // School: the server creates each placed student's regular fees for the
+    // year, ready to collect (school_new_student_fees.sql, 2026-12-02).
+    var fees = 0;
+    var feesKnown = false;
+    final noFees = <String>[];
     for (final a in ticked) {
       try {
-        await AdmissionService.allocateClass(
+        final r = await AdmissionService.allocate(
           admId: a.admId,
           className: _rowClass[a.admId]!,
           stuadmno: a.admno,
           allocatedBy: by,
         );
+        if (r.feesRaised != null) {
+          feesKnown = true;
+          fees += r.feesRaised!;
+        }
+        if (r.feesError != null) noFees.add('${a.admno} ${a.stuname}: regular fees not created (${r.feesError})');
         done++;
         _ticked.remove(a.admId);
         _rowClass.remove(a.admId);
@@ -343,17 +353,21 @@ class _ClassAllocationScreenState extends State<ClassAllocationScreen> {
     setState(() => _saving = false);
     await _load();
     if (!mounted) return;
-    if (failures.isEmpty) {
-      // Section Allocation creates no fee demand on purpose; say so, or a
-      // mid-year student shows nothing due at Fee Collection.
+    if (failures.isEmpty && noFees.isEmpty) {
+      // Say what happened to their fees, or a student with none shows
+      // nothing due at Fee Collection.
       _snack('$done ${done == 1 ? 'student' : 'students'} allocated and added to Students. '
-          'No fee demand was created: add their fees from Fee Collection -> Fee Definition or Fee Demand Import.',
+          '${isSchool ? AdmissionService.placedFeesNote(placed: done, fees: fees, known: feesKnown) : 'No fee demand was created: add their fees from Fee Collection -> Fee Definition or Fee Demand Import.'}',
           AppColors.success);
     } else {
+      // Placed students whose fees were not created are listed after the
+      // ones not placed (they are placed: add the fees from Fee Definition).
+      final notAllocated = failures.length;
+      failures.addAll(noFees);
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('$done Allocated, ${failures.length} Not Allocated'),
+          title: Text(notAllocated == 0 ? '$done Allocated, Fees Not Created for ${noFees.length}' : '$done Allocated, $notAllocated Not Allocated'),
           content: SizedBox(
             width: 460,
             child: SingleChildScrollView(

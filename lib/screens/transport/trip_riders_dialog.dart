@@ -22,6 +22,12 @@ import 'transport_master_panel.dart';
 /// be added. An added rider can be taken off again. All of it is saved
 /// together. Entry is open from the trip's day on, and not for a cancelled
 /// trip (the server's can_mark).
+///
+/// The crew app's marks show here too (transport_36): who marked it, a child
+/// still on the bus of a drop ("On the bus", none of the choices yet), one
+/// brought back to school, who took the child at the stop, and the riders
+/// the crew added: from another bus ("Added") or not enrolled for the bus
+/// ("Not enrolled"; named by their place on the trip, trip_student_id).
 class TripRidersDialog extends StatefulWidget {
   final Map<String, dynamic> trip;
 
@@ -91,14 +97,25 @@ class _TripRidersDialogState extends State<TripRidersDialog> {
 
   static List<Map<String, dynamic>> _maps(dynamic v) => [
         for (final x in (v is List ? v : const []))
-          if (x is Map && trId(x['enrollment_id']) != null) Map<String, dynamic>.from(x),
+          if (x is Map && (trId(x['enrollment_id']) != null || trId(x['trip_student_id']) != null)) Map<String, dynamic>.from(x),
       ];
 
-  String _key(bool staff, Map<String, dynamic> r) => '${staff ? 'f' : 's'}${trId(r['enrollment_id'])}';
+  /// A student with no enrollment (added by the crew as not enrolled) is
+  /// named by their place on the trip.
+  static bool _noEnrollment(Map<String, dynamic> r) => trId(r['enrollment_id']) == null;
+
+  String _key(bool staff, Map<String, dynamic> r) =>
+      _noEnrollment(r) ? 'n${trId(r['trip_student_id'])}' : '${staff ? 'f' : 's'}${trId(r['enrollment_id'])}';
+
+  /// What names the rider when saved.
+  static Map<String, dynamic> _ref(Map<String, dynamic> r) =>
+      _noEnrollment(r) ? {'trip_student_id': trId(r['trip_student_id'])} : {'enrollment_id': trId(r['enrollment_id'])};
 
   /// The choice a status shows as: boarded or got off (alighted) is
-  /// present; a no-show is absent.
-  static String _choice(String status) => switch (status) {
+  /// present; a no-show is absent. On a drop, boarded is not yet dropped:
+  /// still on the bus (the crew app's mark at school), none of the choices.
+  String _choice(String status) => switch (status) {
+        'BOARDED' when _drop => 'ON_BUS',
         'BOARDED' || 'ALIGHTED' || 'PRESENT' => 'PRESENT',
         'ABSENT' || 'NO_SHOW' => 'ABSENT',
         '' => 'EXPECTED',
@@ -145,10 +162,12 @@ class _TripRidersDialogState extends State<TripRidersDialog> {
 
   List<Map<String, dynamic>> get _open => _riding(_staffTab);
 
-  /// Everyone of the open tab not marked yet: Present.
+  /// Everyone of the open tab not marked yet (or, on a drop, still on the
+  /// bus as the crew marked them at school): Present.
   void _restPresent() => setState(() {
         for (final r in _open) {
-          if (_status(_staffTab, r) == 'EXPECTED') _put(_staffTab, r, 'PRESENT');
+          final s = _status(_staffTab, r);
+          if (s == 'EXPECTED' || s == 'ON_BUS') _put(_staffTab, r, 'PRESENT');
         }
       });
 
@@ -201,9 +220,9 @@ class _TripRidersDialogState extends State<TripRidersDialog> {
     List<Map<String, dynamic>> rows(bool staff) => [
           for (final r in staff ? _staff : _students)
             if (_off.contains(_key(staff, r)))
-              {'enrollment_id': trId(r['enrollment_id']), 'status': 'REMOVE'}
+              {..._ref(r), 'status': 'REMOVE'}
             else if (_now.containsKey(_key(staff, r)))
-              {'enrollment_id': trId(r['enrollment_id']), 'status': _now[_key(staff, r)]},
+              {..._ref(r), 'status': _now[_key(staff, r)]},
           for (final r in staff ? _addStaff : _addStudents)
             {'enrollment_id': trId(r['enrollment_id']), 'status': _status(staff, r), 'add': true},
         ];
@@ -258,10 +277,47 @@ class _TripRidersDialogState extends State<TripRidersDialog> {
 
   static const double _wTake = 40;
 
+  static const _reasons = {
+    'OWN_BUS_BREAKDOWN': 'their own bus broke down',
+    'MISSED_OWN_BUS': 'missed their own bus',
+    'PARENT_REQUEST': 'the parents asked',
+    'SCHOOL_EVENT': 'a school event',
+    'EMERGENCY': 'an emergency',
+    'OTHER': 'other',
+  };
+  static const _relations = {
+    'FATHER': 'Father', 'MOTHER': 'Mother', 'GUARDIAN': 'Guardian', 'GRANDPARENT': 'Grandparent',
+    'SIBLING': 'Brother / sister', 'RELATIVE': 'Relative', 'OTHER': 'Other',
+  };
+
+  /// Why an added rider rides this trip: how (another bus, not enrolled) and
+  /// the crew's reason.
+  String _addedWhy(Map<String, dynamic> r) {
+    final how = trText(r['rider_type']) == 'NON_ENROLLED' ? 'Not enrolled for the bus' : 'Added to this trip from another vehicle';
+    final why = _reasons[trText(r['extra_reason'])];
+    final more = trText(r['extra_remarks']);
+    return [how, if (why != null) 'because ${why == 'other' ? 'of another reason' : why}', if (more.isNotEmpty) '($more)'].join(' ');
+  }
+
+  /// The second line: class or designation, who took the child at the stop,
+  /// who marked it on the crew app.
+  String _detail(bool staff, Map<String, dynamic> r) {
+    final to = trText(r['handed_over_to']);
+    final rel = _relations[trText(r['handover_relation'])];
+    final crew = trText(r['marked_by_crew']);
+    return [
+      trText(r[staff ? 'designation' : 'stuclass']),
+      if (to.isNotEmpty) 'Handed to $to${rel == null ? '' : ' ($rel)'}' else if (rel != null) 'Handed over ($rel)',
+      if (crew.isNotEmpty) 'Marked by $crew (crew app)',
+    ].where((s) => s.isNotEmpty).join(' · ');
+  }
+
   Widget _row(bool staff, Map<String, dynamic> r, int i) {
     final key = _key(staff, r);
     final off = _isOff(staff, r);
     final added = _extra(r);
+    final notEnrolled = trText(r['rider_type']) == 'NON_ENROLLED';
+    final status = trText(r['status']);
     return Opacity(
       opacity: off ? 0.55 : 1,
       child: Container(
@@ -287,17 +343,32 @@ class _TripRidersDialogState extends State<TripRidersDialog> {
                 if (added) ...[
                   SizedBox(width: 6.w),
                   Tooltip(
-                    message: off
-                        ? 'Taken off this trip when saved'
-                        : (_pending(r) ? 'Added to this trip; saved with Save' : 'Added to this trip from another vehicle of the route'),
-                    child: AppUI.chip(off ? 'Taken off' : 'Added', off ? AppStatus.danger : AppStatus.info),
+                    message: off ? 'Taken off this trip when saved' : (_pending(r) ? 'Added to this trip; saved with Save' : _addedWhy(r)),
+                    child: AppUI.chip(off ? 'Taken off' : (notEnrolled ? 'Not enrolled' : 'Added'),
+                        off ? AppStatus.danger : (notEnrolled ? AppStatus.warning : AppStatus.info)),
                   ),
                 ] else if (_toldBefore(staff, r)) ...[
                   SizedBox(width: 6.w),
                   Tooltip(message: 'The parents told the school beforehand', child: AppUI.chip('Told before', AppStatus.neutral)),
                 ],
+                // where they are now, beyond the choices (the crew app's marks)
+                if (!off && !_now.containsKey(key) && _saved(r) == 'ON_BUS') ...[
+                  SizedBox(width: 6.w),
+                  Tooltip(
+                    key: ValueKey('dt-onbus-$key'),
+                    message: 'Boarded at school; not marked dropped yet',
+                    child: AppUI.chip('On the bus', AppStatus.info),
+                  ),
+                ] else if (!off && !_now.containsKey(key) && status == 'RETURNED_TO_SCHOOL') ...[
+                  SizedBox(width: 6.w),
+                  Tooltip(
+                    key: ValueKey('dt-returned-$key'),
+                    message: 'Nobody was at the stop: brought back to school',
+                    child: AppUI.chip('Back at school', AppStatus.warning),
+                  ),
+                ],
               ]),
-              Text(trText(r[staff ? 'designation' : 'stuclass']), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted),
+              Text(_detail(staff, r), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted),
             ]),
           ),
           SizedBox(width: 150, child: Text(trText(r['stop_name']), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted)),

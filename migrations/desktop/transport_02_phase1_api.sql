@@ -134,9 +134,11 @@ BEGIN
     cols := ARRAY['vehicle_code','registration_no','vehicle_type','make','model','manufacture_year','chassis_no','engine_no','fuel_type','colour',
                   'seating_capacity','additional_capacity','permitted_capacity','ownership_type','vendor_id','contract_basis','contract_rate','contract_from','contract_to',
                   'purchase_date','purchase_cost','odometer_km','has_gps','has_cctv','has_speed_governor','has_first_aid','has_fire_extinguisher','has_panic_button',
-                  'status','remarks'];
+                  'status','remarks',
+                  -- how the bus is followed (transport_39)
+                  'tracking_mode'];
     req := '{"vehicle_code":"vehicle code","registration_no":"registration number","vehicle_type":"vehicle type","fuel_type":"fuel type","seating_capacity":"seating capacity","ownership_type":"ownership"}';
-    upper_cols := ARRAY['vehicle_code','registration_no','chassis_no','engine_no'];
+    upper_cols := ARRAY['vehicle_code','registration_no','chassis_no','engine_no','tracking_mode'];
     parents := '{"vendor_id":["public","tr_vendor","vendor_id","vendor"]}';
     del := 'status:INACTIVE'; ord := 't.vehicle_code';
   WHEN 'gps_device' THEN
@@ -264,6 +266,15 @@ BEGIN
     req := '{"event_code":"alert","channel":"channel","language_code":"language","body":"message text"}';
     upper_cols := ARRAY['event_code','channel']; del := 'hard';
     ord := 't.event_code, t.channel, t.language_code';
+  WHEN 'checklist_item' THEN
+    -- transport_35: the pre- and post-trip checks the crew app asks for
+    -- (Transport Setup). One that trips have answered is switched off,
+    -- not deleted (remove).
+    tbl := 'tr_checklist_item'; pk := 'item_id'; noun := 'checklist item'; menus := ARRAY['Transport Setup'];
+    cols := ARRAY['phase','item_code','item_text','applies_to','for_role','is_mandatory','needs_photo','sort_order','is_active'];
+    req := '{"phase":"when it is checked","item_code":"code","item_text":"what to check"}';
+    upper_cols := ARRAY['phase','item_code','applies_to','for_role']; del := 'hard';
+    ord := 't.phase DESC, t.sort_order, t.item_id';
   ELSE
     RAISE EXCEPTION 'Unknown transport record type.';
   END CASE;
@@ -317,6 +328,7 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
     WHEN 'uq_staff_code'    THEN 'This staff code is already used.'
     WHEN 'uq_vdoc_current'  THEN 'This vehicle already has a current document of that type.'
     WHEN 'ck_vendor_needed' THEN 'Choose the vendor for a vehicle that is not owned by the school.'
+    WHEN 'ck_vehicle_tracking_mode' THEN 'Choose how the vehicle is followed: GPS tracker, driver''s phone or none.'
     WHEN 'ck_staff_vendor'  THEN 'Choose the vendor for staff supplied by a vendor.'
     WHEN 'fk_stop_stage'    THEN 'That stage belongs to a different route.'
     WHEN 'ck_stop_lat'      THEN 'Latitude must be between -90 and 90.'
@@ -361,6 +373,10 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
     WHEN 'tr_notification_template_event_code_check' THEN 'Choose the alert.'
     WHEN 'tr_notification_template_channel_check' THEN 'Choose the channel: SMS, WhatsApp, Push or Email.'
     WHEN 'ck_template_language' THEN 'Choose the language.'
+    WHEN 'uq_checklist_item' THEN 'This checklist code is already used.'
+    WHEN 'tr_checklist_item_phase_check' THEN 'Choose when it is checked: before the trip or after it.'
+    WHEN 'tr_checklist_item_applies_to_check' THEN 'Choose the trips it is for: all, pickup or drop.'
+    WHEN 'tr_checklist_item_for_role_check' THEN 'Choose who checks it: the driver, the attender or either.'
     ELSE 'This ' || p_noun || ' could not be saved. Please check the values entered.'
   END
 $$;
@@ -1624,6 +1640,14 @@ BEGIN
   ELSIF p_entity = 'stage_fee' THEN
     EXECUTE format('SELECT count(*) FROM %I.tr_stage_fee_demand d WHERE d.stage_fee_id = $1', v_sch) INTO n USING p_id;
     v_why := 'student fee demand(s) were made from this stage fee';
+  ELSIF p_entity = 'checklist_item' THEN
+    -- answered on trips (any year): kept, switched off
+    IF EXISTS (SELECT 1 FROM pg_namespace ns WHERE ns.nspname ~ '^transport\d{8}$'
+                AND to_regclass(format('%I.tr_trip_checklist', ns.nspname)) IS NOT NULL
+                AND transport_core._checklist_used(ns.nspname, p_id)) THEN
+      UPDATE public.tr_checklist_item SET is_active = false, updated_by = c.usr WHERE item_id = p_id AND inst_id = c.ins;
+      RETURN 'INACTIVE';
+    END IF;
   END IF;
   IF n > 0 THEN RAISE EXCEPTION '% %.', n, v_why; END IF;
 
@@ -1656,6 +1680,9 @@ DECLARE c record; v jsonb;
 BEGIN
   SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Transport Setup']);
   INSERT INTO public.tr_settings (inst_id, created_by, updated_by) VALUES (c.ins, c.usr, c.usr) ON CONFLICT (inst_id) DO NOTHING;
+  IF FOUND THEN
+    PERFORM transport_core._checklist_defaults(c.ins);  -- a school's first visit: the usual checks (transport_35)
+  END IF;
   SELECT to_jsonb(s) INTO v FROM public.tr_settings s WHERE s.inst_id = c.ins;
   RETURN v;
 END $$;
@@ -1666,15 +1693,35 @@ SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
 DECLARE c record; r public.tr_settings; v_set text; k text;
   allowed text[] := ARRAY['eta_alert_minutes','default_geofence_m','school_geofence_m','overspeed_kmph','long_halt_minutes',
                           'gps_ping_interval_sec','auto_start_trip','doc_expiry_alert_days','school_latitude','school_longitude',
-                          'sms_provider','sms_sender_id','whatsapp_enabled','push_enabled'];
+                          'sms_provider','sms_sender_id','whatsapp_enabled','push_enabled',
+                          -- the crew app's rules (transport_35)
+                          'require_odometer_photo','max_trip_km','odometer_tolerance_km','trip_start_early_min',
+                          'require_pre_trip_checklist','require_child_check_on_close','expense_auto_approve_limit',
+                          'transport_incharge_mobile',
+                          -- riders who are not on the trip's list (transport_36), the office's approval of them (37)
+                          'allow_other_vehicle_riders','allow_non_enrolled_riders','extra_rider_needs_approval',
+                          -- parents told in their app from the marks (transport_39)
+                          'manual_mode_notifications'];
 BEGIN
   SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Transport Setup']);
   r := jsonb_populate_record(NULL::public.tr_settings, p_row);
   IF r.school_latitude NOT BETWEEN -90 AND 90 THEN RAISE EXCEPTION 'School latitude must be between -90 and 90.'; END IF;
   IF r.school_longitude NOT BETWEEN -180 AND 180 THEN RAISE EXCEPTION 'School longitude must be between -180 and 180.'; END IF;
-  FOREACH k IN ARRAY ARRAY['eta_alert_minutes','default_geofence_m','school_geofence_m','overspeed_kmph','long_halt_minutes','gps_ping_interval_sec','doc_expiry_alert_days'] LOOP
+  FOREACH k IN ARRAY ARRAY['eta_alert_minutes','default_geofence_m','school_geofence_m','overspeed_kmph','long_halt_minutes','gps_ping_interval_sec','doc_expiry_alert_days','max_trip_km'] LOOP
     IF (p_row->>k)::numeric <= 0 THEN RAISE EXCEPTION 'Values must be more than zero.'; END IF;
   END LOOP;
+  FOREACH k IN ARRAY ARRAY['odometer_tolerance_km','trip_start_early_min','expense_auto_approve_limit'] LOOP
+    IF (p_row->>k)::numeric < 0 THEN RAISE EXCEPTION 'Values cannot be below zero.'; END IF;
+  END LOOP;
+  -- the transport in-charge's mobile (the crew app's SOS calls it): 10 digits, or none
+  IF p_row ? 'transport_incharge_mobile' THEN
+    k := NULLIF(regexp_replace(COALESCE(p_row->>'transport_incharge_mobile', ''), '\D', '', 'g'), '');
+    IF k IS NOT NULL AND length(k) = 12 AND k LIKE '91%' THEN k := right(k, 10); END IF;
+    IF k IS NOT NULL AND k !~ '^[6-9][0-9]{9}$' THEN
+      RAISE EXCEPTION 'The transport in-charge''s mobile must be a 10-digit number.';
+    END IF;
+    p_row := p_row || jsonb_build_object('transport_incharge_mobile', k);
+  END IF;
   INSERT INTO public.tr_settings (inst_id, created_by, updated_by) VALUES (c.ins, c.usr, c.usr) ON CONFLICT (inst_id) DO NOTHING;
   SELECT string_agg(format('%1$I = x.%1$I', j), ', ') INTO v_set
     FROM jsonb_object_keys(p_row) j WHERE j = ANY (allowed);
@@ -1797,9 +1844,12 @@ END $$;
 --    route_name, vehicle_id, vehicle_code, registration_no, capacity,
 --    crew: [{staff_id, full_name, staff_code, staff_type, duty_role,
 --    is_substitute}], students, staff, editable, replaces_trip_id,
---    replaces_vehicle_code, replaced_by_trip_id, replaced_by_vehicle_code}, ...]}
+--    replaces_vehicle_code, replaced_by_trip_id, replaced_by_vehicle_code,
+--    original_vehicle_code}, ...]}
 -- editable: Scheduled, and today or later. replaces_*: a replacement trip's
 -- cancelled trip (trip_replace); replaced_by_*: a cancelled trip's replacement.
+-- original_vehicle_code: the usual vehicle of a trip an approved alternate
+-- vehicle runs (transport_37).
 CREATE OR REPLACE FUNCTION transport_core.daily_trips(p_token text, p_date date)
 RETURNS jsonb LANGUAGE plpgsql
 SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
@@ -1814,13 +1864,24 @@ BEGIN
         'trip_id', t.trip_id, 'trip_date', t.trip_date, 'direction', t.direction, 'status', t.status,
         'planned_start_at', t.planned_start_at, 'planned_end_at', t.planned_end_at,
         'updated_at', t.updated_at, 'cancel_reason', t.cancel_reason,
+        -- the crew app's trip (transport_35): reason code, actual times, odometer, urgent events not yet seen
+        'status_reason_code', t.status_reason_code, 'actual_start_at', t.actual_start_at, 'actual_end_at', t.actual_end_at,
+        'start_source', t.start_source, 'end_source', t.end_source,
+        'start_odometer_km', t.start_odometer_km, 'end_odometer_km', t.end_odometer_km, 'running_km', t.running_km,
+        'start_odometer_photo_url', t.start_odometer_photo_url, 'end_odometer_photo_url', t.end_odometer_photo_url,
+        'alerts', COALESCE((SELECT jsonb_agg(jsonb_build_object('event_id', e.event_id, 'event_type', e.event_type,
+                    'severity', e.severity, 'event_at', e.event_at, 'remarks', COALESCE(e.details->>'remarks', e.details->>'kind'),
+                    'raised_by', rb.full_name, 'latitude', e.latitude, 'longitude', e.longitude, 'photo_url', e.photo_url)
+                    ORDER BY e.event_at)
+                  FROM %1$I.tr_trip_event e LEFT JOIN public.tr_staff rb ON rb.staff_id = e.raised_by_staff_id
+                 WHERE e.trip_id = t.trip_id AND e.severity <> 'INFO' AND e.acknowledged_at IS NULL), '[]'::jsonb),
         'schedule_id', t.schedule_id, 'schedule_code', s.schedule_code, 'schedule_name', s.schedule_name,
         'route_id', t.route_id, 'route_code', r.route_code, 'route_name', r.route_name,
         'vehicle_id', t.vehicle_id, 'vehicle_code', v.vehicle_code, 'registration_no', v.registration_no,
         'capacity', v.seating_capacity + COALESCE(v.additional_capacity, 0),
         'crew', COALESCE((SELECT jsonb_agg(jsonb_build_object('staff_id', f.staff_id, 'full_name', f.full_name,
                     'staff_code', f.staff_code, 'staff_type', f.staff_type, 'duty_role', ts.duty_role,
-                    'is_substitute', ts.is_substitute)
+                    'is_substitute', ts.is_substitute, 'check_in_at', ts.check_in_at)
                     ORDER BY CASE ts.duty_role WHEN 'DRIVER' THEN 1 WHEN 'CONDUCTOR' THEN 2 WHEN 'ATTENDER' THEN 3 ELSE 4 END, f.full_name)
                   FROM %1$I.tr_trip_staff ts JOIN public.tr_staff f ON f.staff_id = ts.staff_id
                  WHERE ts.trip_id = t.trip_id), '[]'::jsonb),
@@ -1832,7 +1893,10 @@ BEGIN
                                    WHERE o.trip_id = t.replaces_trip_id),
         'replaced_by_trip_id', (SELECT n.trip_id FROM %1$I.tr_trip n WHERE n.replaces_trip_id = t.trip_id),
         'replaced_by_vehicle_code', (SELECT nv.vehicle_code FROM %1$I.tr_trip n JOIN public.tr_vehicle nv ON nv.vehicle_id = n.vehicle_id
-                                      WHERE n.replaces_trip_id = t.trip_id)) AS x
+                                      WHERE n.replaces_trip_id = t.trip_id),
+        -- run by an alternate vehicle the office approved (Crew Requests, transport_37): the usual one
+        'original_vehicle_code', (SELECT uv.vehicle_code FROM public.tr_vehicle uv
+                                   WHERE uv.vehicle_id = (to_jsonb(t)->>'original_vehicle_id')::bigint)) AS x
         FROM %1$I.tr_trip t
         JOIN %1$I.tr_trip_schedule s ON s.schedule_id = t.schedule_id
         JOIN public.tr_route r ON r.route_id = t.route_id
@@ -1866,7 +1930,8 @@ END $$;
 --   {"trip_date": "2026-11-25",
 --    "trips": [{"trip_id": 7, "updated_at": "..." (as listed),
 --               "vehicle_id": 3, "driver_id": 12, "attender_id": 15 (null: none),
---               "status": "CANCELLED", "cancel_reason": "..." (or "COMPLETED", or "SCHEDULED": restore)}, ...]}
+--               "status": "CANCELLED", "cancel_reason": "...", "status_reason_code": "BREAKDOWN"
+--               (or "COMPLETED", or "SCHEDULED": restore)}, ...]}
 -- A key left out is not changed. A cancelled trip needs its reason, and
 -- changes only by being restored to Scheduled (today or later), unless
 -- another trip replaced it (trip_replace). A Scheduled or running trip is
@@ -2034,8 +2099,15 @@ BEGIN
     IF v_new = 'CANCELLED' THEN
       v_reason := NULLIF(btrim(x->>'cancel_reason'), '');
       IF v_reason IS NULL THEN RAISE EXCEPTION 'Give the reason for cancelling trip %.', t.schedule_code; END IF;
-      EXECUTE format('UPDATE %I.tr_trip SET status = ''CANCELLED'', cancel_reason = $2 WHERE trip_id = $1', v_sch)
-        USING t.trip_id, left(v_reason, 500);
+      -- the reason from the list (transport_35); OTHER when not sent (an older desktop app)
+      v_by := upper(COALESCE(NULLIF(btrim(x->>'status_reason_code'), ''), 'OTHER'));
+      IF v_by NOT IN ('BREAKDOWN', 'ACCIDENT', 'NO_DRIVER', 'HOLIDAY', 'WEATHER', 'ROAD_BLOCK', 'STRIKE',
+                      'VEHICLE_UNAVAILABLE', 'MEDICAL', 'OTHER') THEN
+        RAISE EXCEPTION 'Choose the reason for cancelling trip %.', t.schedule_code;
+      END IF;
+      EXECUTE format('UPDATE %I.tr_trip SET status = ''CANCELLED'', cancel_reason = $2, status_reason_code = $3,
+                             status_changed_by = $4 WHERE trip_id = $1', v_sch)
+        USING t.trip_id, left(v_reason, 500), v_by, c.usr;
       v_changed := true;
     END IF;
 
@@ -2137,13 +2209,17 @@ BEGIN
   EXECUTE format('INSERT INTO %1$I.tr_trip_stop (trip_id, stop_id, visit_seq, planned_at, expected_students, boarded_count, alighted_count)
                   SELECT $2, stop_id, visit_seq, planned_at, expected_students, boarded_count, alighted_count
                     FROM %1$I.tr_trip_stop WHERE trip_id = $1', v_sch) USING t.trip_id, v_new;
-  -- the riders, with what was marked so far
-  EXECUTE format('INSERT INTO %1$I.tr_trip_student (trip_id, enrollment_id, student_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra)
-                  SELECT $2, enrollment_id, student_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra
+  -- the riders, with what was marked so far (and how they ride, transport_36)
+  EXECUTE format('INSERT INTO %1$I.tr_trip_student (trip_id, enrollment_id, student_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra,
+                                                    rider_type, extra_reason, extra_remarks, handed_over_to, handover_relation, marked_client_at, marked_by_staff_id)
+                  SELECT $2, enrollment_id, student_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra,
+                         rider_type, extra_reason, extra_remarks, handed_over_to, handover_relation, marked_client_at, marked_by_staff_id
                     FROM %1$I.tr_trip_student WHERE trip_id = $1', v_sch) USING t.trip_id, v_new;
   IF to_regclass(format('%I.tr_trip_staff_rider', v_sch)) IS NOT NULL THEN
-    EXECUTE format('INSERT INTO %1$I.tr_trip_staff_rider (trip_id, enrollment_id, staf_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra)
-                    SELECT $2, enrollment_id, staf_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra
+    EXECUTE format('INSERT INTO %1$I.tr_trip_staff_rider (trip_id, enrollment_id, staf_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra,
+                                                          marked_client_at, marked_by_staff_id)
+                    SELECT $2, enrollment_id, staf_id, stop_id, status, boarded_at, alighted_at, marked_by, mark_method, is_extra,
+                           marked_client_at, marked_by_staff_id
                       FROM %1$I.tr_trip_staff_rider WHERE trip_id = $1', v_sch) USING t.trip_id, v_new;
   END IF;
   -- the other crew go along; the driver and the attender are the ones chosen
@@ -2160,12 +2236,17 @@ END $$;
 
 -- A trip's riders, for the Daily Trips screen's boarding entry: its
 -- students and staff with their stop and boarding status:
---   {"trip_id", "can_mark", "students": [{enrollment_id, student_id, stuadmno,
---    stuname, stuclass, stop_id, stop_name, stop_seq, status, boarded_at,
---    mark_method, is_extra}], "staff": [{enrollment_id, staf_id, emp_code, stafname,
---    designation, stop_id, stop_name, stop_seq, status, boarded_at, mark_method,
---    is_extra}], "direction"}
--- is_extra: added to the trip in its Riders window (trip_board_save).
+--   {"trip_id", "can_mark", "students": [{trip_student_id, enrollment_id,
+--    student_id, stuadmno, stuname, stuclass, stop_id, stop_name, stop_seq,
+--    status, boarded_at, alighted_at, mark_method, is_extra, rider_type,
+--    extra_reason, extra_remarks, handed_over_to, handover_relation,
+--    marked_by_crew}], "staff": [{enrollment_id, staf_id, emp_code, stafname,
+--    designation, stop_id, stop_name, stop_seq, status, boarded_at,
+--    alighted_at, mark_method, is_extra, marked_by_crew}], "direction"}
+-- is_extra: added to the trip in its Riders window (trip_board_save), or by
+-- the crew app (transport_36: rider_type OTHER_VEHICLE, or NON_ENROLLED with
+-- no enrollment_id). marked_by_crew: the crew member who marked it on the
+-- app (their name), else null.
 -- In the order the bus reaches them: a drop by the stops' order, a pickup the
 -- other way round (the far stop first). mark_method empty with a status other
 -- than EXPECTED: the parents told it beforehand (a day exception).
@@ -2184,11 +2265,17 @@ BEGIN
   SELECT iy.iyrschema AS sch INTO y FROM public.institutionyear iy
    WHERE iy.ins_id = c.ins AND transport_core.year_schema(iy.yrlabel) = v_sch ORDER BY iy.yrlabel DESC LIMIT 1;
   EXECUTE format($q$
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('enrollment_id', x.enrollment_id, 'student_id', x.student_id,
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('trip_student_id', to_jsonb(x)->'trip_student_id',
+             'enrollment_id', x.enrollment_id, 'student_id', x.student_id,
              'stuadmno', s.stuadmno, 'stuname', s.stuname, 'stuclass', s.stuclass,
              'stop_id', x.stop_id, 'stop_name', p.stop_name, 'stop_seq', p.stop_seq,
-             'status', x.status, 'boarded_at', x.boarded_at, 'mark_method', x.mark_method, 'is_extra', x.is_extra)
-             ORDER BY CASE WHEN $2 = 'PICKUP' THEN -p.stop_seq ELSE p.stop_seq END NULLS LAST, s.stuname, x.enrollment_id), '[]'::jsonb)
+             'status', x.status, 'boarded_at', x.boarded_at, 'alighted_at', x.alighted_at,
+             'mark_method', x.mark_method, 'is_extra', x.is_extra,
+             'rider_type', to_jsonb(x)->'rider_type', 'extra_reason', to_jsonb(x)->'extra_reason',
+             'extra_remarks', to_jsonb(x)->'extra_remarks', 'handed_over_to', to_jsonb(x)->'handed_over_to',
+             'handover_relation', to_jsonb(x)->'handover_relation',
+             'marked_by_crew', (SELECT f.full_name FROM public.tr_staff f WHERE f.staff_id = (to_jsonb(x)->>'marked_by_staff_id')::bigint))
+             ORDER BY CASE WHEN $2 = 'PICKUP' THEN -p.stop_seq ELSE p.stop_seq END NULLS LAST, s.stuname, x.student_id), '[]'::jsonb)
       FROM %1$I.tr_trip_student x
       LEFT JOIN %2$I.students s ON s.stu_id = x.student_id
       LEFT JOIN public.tr_stop p ON p.stop_id = x.stop_id
@@ -2199,7 +2286,9 @@ BEGIN
       SELECT COALESCE(jsonb_agg(jsonb_build_object('enrollment_id', x.enrollment_id, 'staf_id', x.staf_id,
                'emp_code', m.emp_code, 'stafname', m.stafname, 'designation', m.designation,
                'stop_id', x.stop_id, 'stop_name', p.stop_name, 'stop_seq', p.stop_seq,
-               'status', x.status, 'boarded_at', x.boarded_at, 'mark_method', x.mark_method, 'is_extra', x.is_extra)
+               'status', x.status, 'boarded_at', x.boarded_at, 'alighted_at', x.alighted_at,
+               'mark_method', x.mark_method, 'is_extra', x.is_extra,
+               'marked_by_crew', (SELECT f.full_name FROM public.tr_staff f WHERE f.staff_id = (to_jsonb(x)->>'marked_by_staff_id')::bigint))
                ORDER BY CASE WHEN $2 = 'PICKUP' THEN -p.stop_seq ELSE p.stop_seq END NULLS LAST, m.stafname, x.enrollment_id), '[]'::jsonb)
         FROM %1$I.tr_trip_staff_rider x
         LEFT JOIN %2$I.staffmast m ON m.staf_id = x.staf_id
@@ -2287,15 +2376,19 @@ END $$;
 -- their own trip that way that day, if not marked there yet, marked absent.
 -- The vehicle must then still have the seats. "status": "REMOVE" takes an
 -- added rider off again. Only on the day of the trip or after, and not for a
--- cancelled trip. Who marked it and when are kept (MANUAL). The trip's
--- boarded students, and each stop's, are counted again. Returns how many
--- riders were saved.
+-- cancelled trip. Who marked it and when are kept (MANUAL); the time is also
+-- the mark's marked_client_at, so a crew app's mark made before it and sent
+-- late does not undo it (transport_36). A student with no enrollment (added
+-- by the crew app as not enrolled) is named by "trip_student_id" instead of
+-- "enrollment_id". The trip's boarded students, and each stop's, are
+-- counted again. Returns how many riders were saved.
 CREATE OR REPLACE FUNCTION transport_core.trip_board_save(p_token text, p_row jsonb)
 RETURNS bigint LANGUAGE plpgsql
 SET search_path TO 'pg_catalog', 'public', 'extensions' AS $$
 DECLARE c record; v_sch text; v_date date; v_trip bigint; v_status text; v_code text; x jsonb; v_st text; v_n bigint := 0; v_rc bigint;
   v_kind text; v_tbl text; v_dir text; v_route bigint; v_veh bigint; v_app text; v_eid bigint; v_add boolean; v_added integer := 0;
   v_stop bigint; v_pid numeric; v_who text; v_other text; v_vname text; v_seats integer; v_riders bigint;
+  v_tsid bigint; v_where text;
 BEGIN
   SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Daily Trips']);
   v_date := NULLIF(p_row->>'trip_date', '')::date;
@@ -2324,12 +2417,15 @@ BEGIN
     END IF;
     FOR x IN SELECT r FROM jsonb_array_elements(p_row->v_kind) r LOOP
       v_eid := NULLIF(x->>'enrollment_id', '')::bigint;
+      v_tsid := CASE WHEN v_kind = 'students' THEN NULLIF(x->>'trip_student_id', '')::bigint END;
+      -- the row: by its own key when sent (a student with no enrollment), else by the enrollment
+      v_where := CASE WHEN v_tsid IS NOT NULL THEN 'trip_student_id = $3' ELSE 'enrollment_id = $2' END;
       v_add := COALESCE(NULLIF(x->>'add', '')::boolean, false);
       v_st := upper(NULLIF(btrim(x->>'status'), ''));
 
       -- an added rider taken off again
       IF v_st = 'REMOVE' THEN
-        EXECUTE format('DELETE FROM %I.%I WHERE trip_id = $1 AND enrollment_id = $2 AND is_extra', v_sch, v_tbl) USING v_trip, v_eid;
+        EXECUTE format('DELETE FROM %I.%I WHERE trip_id = $1 AND ' || v_where || ' AND is_extra', v_sch, v_tbl) USING v_trip, v_eid, v_tsid;
         GET DIAGNOSTICS v_rc = ROW_COUNT;
         IF v_rc = 0 THEN
           RAISE EXCEPTION 'Only a % added to trip % can be taken off it.', CASE v_kind WHEN 'students' THEN 'student' ELSE 'staff member' END, v_code;
@@ -2401,9 +2497,10 @@ BEGIN
                         boarded_at = CASE WHEN $3 = ''BOARDED'' THEN COALESCE(boarded_at, now()) WHEN $3 = ''ALIGHTED'' THEN boarded_at END,
                         alighted_at = CASE WHEN $3 = ''ALIGHTED'' THEN COALESCE(alighted_at, now()) END,
                         marked_by = CASE WHEN $3 = ''EXPECTED'' THEN NULL ELSE $4 END,
-                        mark_method = CASE WHEN $3 = ''EXPECTED'' THEN NULL ELSE ''MANUAL'' END
-                      WHERE trip_id = $1 AND enrollment_id = $2', v_sch, v_tbl)
-        USING v_trip, v_eid, v_st, c.usr;
+                        mark_method = CASE WHEN $3 = ''EXPECTED'' THEN NULL ELSE ''MANUAL'' END,
+                        marked_client_at = now(), marked_by_staff_id = NULL
+                      WHERE trip_id = $1 AND ' || replace(v_where, '$3', '$5'), v_sch, v_tbl)
+        USING v_trip, v_eid, v_st, c.usr, v_tsid;
       GET DIAGNOSTICS v_rc = ROW_COUNT;
       IF v_rc = 0 THEN
         RAISE EXCEPTION 'A % is not on trip % any more. Refresh and try again.', CASE v_kind WHEN 'students' THEN 'student' ELSE 'staff member' END, v_code;
@@ -2429,10 +2526,10 @@ BEGIN
 
   -- the boarded students of the trip and of each stop
   EXECUTE format('UPDATE %1$I.tr_trip t SET boarded_students = (SELECT count(*) FROM %1$I.tr_trip_student x
-                    WHERE x.trip_id = t.trip_id AND x.status IN (''BOARDED'', ''ALIGHTED'')), updated_by = $2, updated_at = now()
+                    WHERE x.trip_id = t.trip_id AND x.status IN (''BOARDED'', ''ALIGHTED'', ''RETURNED_TO_SCHOOL'')), updated_by = $2, updated_at = now()
                   WHERE t.trip_id = $1', v_sch) USING v_trip, c.usr;
   EXECUTE format('UPDATE %1$I.tr_trip_stop ts SET boarded_count = (SELECT count(*) FROM %1$I.tr_trip_student x
-                    WHERE x.trip_id = ts.trip_id AND x.stop_id = ts.stop_id AND x.status IN (''BOARDED'', ''ALIGHTED''))
+                    WHERE x.trip_id = ts.trip_id AND x.stop_id = ts.stop_id AND x.status IN (''BOARDED'', ''ALIGHTED'', ''RETURNED_TO_SCHOOL''))
                   WHERE ts.trip_id = $1', v_sch) USING v_trip;
   RETURN v_n;
 END $$;

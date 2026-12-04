@@ -19,6 +19,7 @@ import '../auth/register_screen.dart';
 
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
+import '../../widgets/menu_parts.dart';
 import '../../widgets/card_title_block.dart';
 import '../../widgets/app_vertical_scrollbar.dart';
 import '../../widgets/classic_h_scrollbar.dart';
@@ -97,6 +98,9 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
   // by normalised method and by month, aggregated across all institutions.
   Map<String, double> _superByMethod = {};
   Map<String, double> _superByMonth = {}; // 'YYYY-MM' -> amount
+  /// What the Collection Overview total is made of (its subtitle), as on the
+  /// school dashboard: fee receipts + misc + advance - refunds.
+  double _saModeFees = 0, _saModeMisc = 0, _saModeAdvance = 0, _saModeRefunds = 0;
 
   // Horizontal scroll controllers for the two summary tables, used to drive
   // ClassicHScrollbar (matches the modern table-bar look elsewhere).
@@ -110,6 +114,12 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
   String? _selectedYear;
   String _trustName = '';
   String? _trustLogo;
+  /// public.trust.single_school, as first setup was told (part 93); false on
+  /// a database set up before it, or without the column: a trust.
+  bool _trustSingle = false;
+  /// Until the trust row is read Register stays hidden, so it never flashes
+  /// up on a single school.
+  bool _trustLoaded = false;
   DateTime? _lastUpdated;
 
   // Body-area drilldown state — stays inside the dashboard layout (header
@@ -118,12 +128,18 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
   _InstitutionFinanceSummary? _courseWiseSummary;
   String? _courseWiseMode;
   bool _courseWiseTodayOnly = false;
+  // Institutions in full, inside the dashboard (was a separate window)
+  bool _allInstitutionsOpen = false;
 
   final Set<int> _expandedInsIds = <int>{};
 
   @override
   void initState() {
     super.initState();
+    // the school's words (Standard, Section) on the Super Admin's pages too
+    SupabaseService.probeSchoolDatabase().then((_) {
+      if (mounted) setState(() {});
+    });
     _loadAvailableYears();
     _loadInstitutions();
     _loadTrustSettings();
@@ -136,20 +152,36 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     super.dispose();
   }
 
+  /// A single school, not a trust (user, 2026-12-01: "for single
+  /// instiution don't required trust"): first setup's "A single school"
+  /// saves the school's own name as the trust name, so one institution whose
+  /// name is the trust name is a single school. A second institution makes
+  /// it a trust (and Trust Settings come back).
+  bool get _singleSchool => isSingleSchool(_trustSingle, _institutionSummaries.length);
+
+  /// Register Institution is offered to a trust only (user, 2026-12-01: "for
+  /// single institution no need to create more institution"); hidden until
+  /// the institutions are loaded, so it never flashes up on a single school.
+  bool get _canRegisterMore => !_loadingInstitutions && _trustLoaded && !_singleSchool;
+
   Future<void> _loadTrustSettings() async {
     try {
+      // '*': single_school is not on a database set up before 2026-12-01
       final row = await SupabaseService.client
           .from('trust')
-          .select('trust_name, trust_logo')
+          .select('*')
           .eq('trust_id', 1)
           .maybeSingle();
-      if (!mounted || row == null) return;
+      if (!mounted) return;
       setState(() {
-        _trustName = (row['trust_name'] as String?) ?? '';
-        _trustLogo = row['trust_logo'] as String?;
+        _trustName = (row?['trust_name'] as String?) ?? '';
+        _trustLogo = row?['trust_logo'] as String?;
+        _trustSingle = row?['single_school'] == true;
+        _trustLoaded = true;
       });
     } catch (e) {
       debugPrint('trust settings load failed: $e');
+      if (mounted) setState(() => _trustLoaded = true); // could not tell: a trust
     }
   }
 
@@ -341,21 +373,72 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
       if (rawMonth is Map) {
         rawMonth.forEach((k, v) => month[k.toString()] = (v as num?)?.toDouble() ?? 0);
       }
+      // Advance adjustment receipts are not money in (as the school dashboard).
+      method.remove(_normPayMode('Advance Adjustment'));
+      final fees = method.values.fold<double>(0, (a, v) => a + v);
       // Fold miscellaneous collections into the by-mode + monthly charts, so the
       // graph summary matches the admin dashboard (which includes misc).
-      await _addMiscToCharts(method, month);
+      final misc = await _addMiscToCharts(method, month);
+      final (advance, refunds) = await _addAdvanceAndRefundsToCharts(method, month);
+      month.updateAll((_, v) => v > 0 ? v : 0);
       if (mounted) setState(() {
         _superByMethod = method;
         _superByMonth = month;
+        _saModeFees = fees;
+        _saModeMisc = misc;
+        _saModeAdvance = advance;
+        _saModeRefunds = refunds;
       });
     } catch (e) {
       debugPrint('[SuperAdmin] charts RPC failed: $e');
     }
   }
 
+  /// Advance collected, refunds paid out and advance adjustments, every school
+  /// (get_super_admin_chart_extras, part 94): advance is added; refunds come
+  /// off the mode they were paid in and the month they were paid; adjustments
+  /// come off their month. The same as the school dashboard, so the two agree
+  /// (user, 2026-12-01: "also change for superadmin"). Returns the advance and
+  /// refund totals; (0, 0) on a database without the function.
+  Future<(double, double)> _addAdvanceAndRefundsToCharts(
+      Map<String, double> method, Map<String, double> month) async {
+    double advance = 0, refunds = 0;
+    try {
+      final res = await SupabaseService.client
+          .rpc('get_super_admin_chart_extras', params: {'p_yrlabel': _selectedYear});
+      final rows = res is Map ? res['rows'] : null;
+      if (rows is! List) return (0.0, 0.0);
+      for (final r in rows) {
+        if (r is! Map) continue;
+        final amt = (r['amt'] as num?)?.toDouble() ?? 0;
+        if (amt <= 0) continue;
+        final ym = r['ym']?.toString() ?? '';
+        final mode = _normPayMode(r['m']?.toString() ?? '');
+        switch (r['k']) {
+          case 'advance':
+            advance += amt;
+            method[mode] = (method[mode] ?? 0) + amt;
+            if (ym.isNotEmpty) month[ym] = (month[ym] ?? 0) + amt;
+          case 'refund':
+            refunds += amt;
+            method[mode] = (method[mode] ?? 0) - amt;
+            if (ym.isNotEmpty) month[ym] = (month[ym] ?? 0) - amt;
+          case 'adjust':
+            if (ym.isNotEmpty) month[ym] = (month[ym] ?? 0) - amt;
+        }
+      }
+    } catch (e) {
+      debugPrint('[SuperAdmin] chart extras failed: $e');
+    }
+    return (advance, refunds);
+  }
+
   /// Add each institution's misc collections to the by-mode + monthly maps.
-  Future<void> _addMiscToCharts(Map<String, double> method, Map<String, double> month) async {
-    if (_institutionSummaries.isEmpty) return;
+  /// Approved receipts only, as the school dashboard: an unreconciled one is
+  /// still waiting for the bank. Returns the misc total.
+  Future<double> _addMiscToCharts(Map<String, double> method, Map<String, double> month) async {
+    if (_institutionSummaries.isEmpty) return 0;
+    var total = 0.0;
     try {
       final schemas = await _resolveCurrentSchemas(_institutionSummaries);
       await Future.wait(_institutionSummaries.map((s) async {
@@ -364,15 +447,23 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
         try {
           // All-time, so this passes 1000 rows on any established institution.
           // Truncating would silently under-report the collection totals.
-          final rows = await SupabaseService.fetchAll(() => SupabaseService
+          Future<List> read(String cols) => SupabaseService.fetchAll(() => SupabaseService
               .client
               .schema(schema)
               .from('misc_collection')
-              .select('paymode, mcdate, totalamount')
+              .select(cols)
               .eq('activestatus', 1));
-          for (final r in (rows as List)) {
+          List rows;
+          try {
+            rows = await read('paymode, mcdate, totalamount, recon_status');
+          } catch (_) {
+            rows = await read('paymode, mcdate, totalamount'); // no recon_status column yet
+          }
+          for (final r in rows) {
             final amt = (r['totalamount'] as num?)?.toDouble() ?? 0;
             if (amt <= 0) continue;
+            if ((r['recon_status']?.toString() ?? 'R') == 'P') continue;
+            total += amt;
             final mode = _normPayMode(r['paymode']?.toString() ?? 'Cash');
             method[mode] = (method[mode] ?? 0) + amt;
             final d = r['mcdate']?.toString() ?? '';
@@ -386,6 +477,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     } catch (e) {
       debugPrint('[SuperAdmin] misc charts merge failed: $e');
     }
+    return total;
   }
 
   String _normPayMode(String raw) {
@@ -789,7 +881,10 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
         child: SizedBox(
           height: 64,
           child: Row(
-            children: List.generate(_navItems.length, (i) {
+            children: [
+              for (var i = 0; i < _navItems.length; i++)
+                if (i != 1 || _canRegisterMore) i
+            ].map((i) {
               final item = _navItems[i];
               final selected = _selectedNavIndex == i;
               return Expanded(
@@ -801,6 +896,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                       _aggregateDrilldownMode = null;
                       _courseWiseSummary = null;
                       _courseWiseMode = null;
+                      _allInstitutionsOpen = false;
                     });
                     if (i == 0 && prev != 0) _refreshDashboard();
                   },
@@ -828,7 +924,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                   ),
                 ),
               );
-            }),
+            }).toList(),
           ),
         ),
       ),
@@ -990,7 +1086,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                     else
                       SizedBox(height: s == 0 ? 4.h : 18.h),
                     for (final idx in groupedIndices[orderedSections[s]]!)
-                      _buildNavTile(context, idx, collapsed),
+                      if (idx != 1 || _canRegisterMore) _buildNavTile(context, idx, collapsed),
                   ],
                   const SizedBox(height: 16),
                 ],
@@ -1003,24 +1099,22 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     );
   }
 
+  /// A menu row, as the institution menu draws its rows (user, 2026-12-01:
+  /// "redesign super admin"): an icon tile in the group's colour, the row
+  /// lifting onto a card under the mouse, the open page a teal pill.
   Widget _buildNavTile(BuildContext context, int index, bool collapsed) {
     final item = _navItems[index];
     final isSelected = _selectedNavIndex == index;
-
-    // As the institution menu: the active item is a teal pill with a
-    // marigold edge.
-    const selectedBg = AppColors.menuActiveBg;
-    const selectedFg = AppColors.menuActiveText;
-    const unselectedFg = AppColors.menuText;
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: 10.h),
-      child: Material(
+    final small = MediaQuery.of(context).size.width <= 1366;
+    final row = MenuHover(
+      builder: (hovered) => Material(
         color: Colors.transparent,
         child: InkWell(
+          key: ValueKey('sa-nav-$index'),
           // Mouse-only: never take keyboard focus so Tab in a form never
           // lands on a nav item.
           canRequestFocus: false,
+          hoverColor: Colors.transparent,
           onTap: () {
             final prevIndex = _selectedNavIndex;
             setState(() {
@@ -1032,6 +1126,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
               _aggregateDrilldownMode = null;
               _courseWiseSummary = null;
               _courseWiseMode = null;
+              _allInstitutionsOpen = false;
             });
             if (index == 0 && prevIndex != 0) {
               _refreshDashboard();
@@ -1042,32 +1137,33 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
               scaffold.closeEndDrawer();
             }
           },
-          borderRadius: BorderRadius.circular(AppUI.controlRadius),
+          borderRadius: BorderRadius.circular(10),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            padding: EdgeInsets.symmetric(horizontal: collapsed ? 8.0 : 10.w, vertical: 8.h),
+            curve: Curves.easeOut,
+            padding: EdgeInsets.symmetric(horizontal: collapsed ? 6.0 : 10.w, vertical: 7.h),
             decoration: BoxDecoration(
-              color: isSelected ? selectedBg : Colors.transparent,
+              gradient: isSelected ? const LinearGradient(colors: [AppColors.menuActiveBg, AppColors.menuActiveBgEnd]) : null,
+              color: isSelected ? null : (hovered ? AppColors.menuHoverBg : Colors.transparent),
               border: isSelected ? const Border(left: BorderSide(color: AppColors.menuActiveEdge, width: 3)) : null,
               borderRadius: BorderRadius.circular(10),
               boxShadow: isSelected
-                  ? [BoxShadow(color: AppColors.primary.withValues(alpha: 0.14), blurRadius: 10, offset: const Offset(0, 3))]
-                  : null,
+                  ? [BoxShadow(color: AppColors.primary.withValues(alpha: 0.30), blurRadius: 14, offset: const Offset(0, 5))]
+                  : (hovered ? [BoxShadow(color: AppColors.primaryDark.withValues(alpha: 0.10), blurRadius: 12, offset: const Offset(0, 4))] : null),
             ),
             child: Row(
               mainAxisAlignment: collapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
               children: [
-                Container(
-                  width: collapsed ? 36.0 : 34.w, height: collapsed ? 36.0 : 34.w, alignment: Alignment.center,
-                  child: AppIcon(
-                    item.unselectedIcon ?? item.icon,
-                    style: AppIconStyle.linear,
-                    color: isSelected ? selectedFg : unselectedFg,
-                    size: 20.sp,
-                  ),
+                MenuIconTile(
+                  icon: item.unselectedIcon ?? item.icon,
+                  tone: AppColors.menuTone(item.section),
+                  size: collapsed ? 34.0 : 30.w,
+                  iconSize: (small ? 18.sp : 20.sp) - 2,
+                  active: isSelected,
+                  hovered: hovered,
                 ),
                 if (!collapsed) ...[
-                  SizedBox(width: 12.w),
+                  SizedBox(width: 10.w),
                   // A long name shrinks a little to fit rather than end in "...".
                   Expanded(
                     child: FittedBox(
@@ -1078,13 +1174,13 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                         maxLines: 1,
                         style: TextStyle(
                           fontSize: 14.sp,
-                          color: isSelected ? selectedFg : unselectedFg,
+                          color: isSelected ? AppColors.menuActiveText : AppColors.menuText,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
                   ),
-                  Icon(Icons.chevron_right, size: 18.sp, color: (isSelected ? selectedFg : unselectedFg).withValues(alpha: isSelected ? 0.95 : 0.5)),
+                  Icon(Icons.chevron_right, size: 18.sp, color: isSelected ? AppColors.menuActiveText : AppColors.menuMuted),
                 ],
               ],
             ),
@@ -1092,6 +1188,17 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
         ),
       ),
     );
+    return Padding(
+      padding: EdgeInsets.only(bottom: 6.h),
+      child: collapsed ? Tooltip(message: item.label, child: row) : row,
+    );
+  }
+
+  /// The logo beside the name at the top: the trust's, or a single school's own.
+  String get _headerLogo {
+    final trust = (_trustLogo ?? '').trim();
+    if (trust.isNotEmpty) return trust;
+    return _singleSchool ? (_institutionSummaries.first.insLogo ?? '').trim() : '';
   }
 
   Widget _buildTopBar(BuildContext context, bool isDesktop) {
@@ -1227,11 +1334,11 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if ((_trustLogo ?? '').isNotEmpty) ...[
+                      if (_headerLogo.isNotEmpty) ...[
                         ClipRRect(
                           borderRadius: BorderRadius.circular(10.r),
                           child: Image.network(
-                            _trustLogo!,
+                            _headerLogo,
                             width: 56.w,
                             height: 56.h,
                             fit: BoxFit.contain,
@@ -1427,8 +1534,15 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
         onBack: () => setState(() => _aggregateDrilldownMode = null),
       );
     }
+    if (_allInstitutionsOpen && _selectedNavIndex == 0) return _allInstitutionsPage();
     switch (_selectedNavIndex) {
       case 1:
+        if (_editInstitution == null && !_loadingInstitutions && _singleSchool) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _selectedNavIndex == 1 && _editInstitution == null) setState(() => _selectedNavIndex = 0);
+          });
+          return _buildDashboardHome(context);
+        }
         return RegisterScreen(
           key: ValueKey('register_${_editInstitution?['ins_id'] ?? 'new'}'),
           editInstitution: _editInstitution,
@@ -1446,50 +1560,441 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     }
   }
 
+  /// The Super Admin's home, redesigned (user, 2026-12-01: "redesign super
+  /// admin") in the institution dashboard's language: a greeting with the two
+  /// things a Super Admin does (register, manage); the trust's fees in one
+  /// card (due, a collected bar, outstanding, miscellaneous) beside today's
+  /// collection; every institution as a row with its own collected bar; the
+  /// collection by mode and by month.
   Widget _buildDashboardHome(BuildContext context) {
     final isMobile = MediaQuery.of(context).size.width <= 800;
     if (isMobile) {
       return _buildMobileDashboardHome(context);
     }
-    return Padding(
-      padding: EdgeInsets.all(16.w),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_loadingFinanceData)
-            const Expanded(child: Center(child: CircularProgressIndicator()))
-          else if (_institutionSummaries.isEmpty)
+    if (_loadingFinanceData) return const Center(child: CircularProgressIndicator());
+    if (_institutionSummaries.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.all(16.w),
+        child: Container(
+          decoration: AppUI.card(),
+          child: AppUI.empty(
+            icon: 'buildings-2',
+            title: 'No institutions found',
+            why: 'No institution has been registered yet.',
+            action: ElevatedButton.icon(
+              style: AppUI.primary(context),
+              onPressed: () => setState(() {
+                _selectedNavIndex = 1;
+                _editInstitution = null;
+              }),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Register Institution'),
+            ),
+          ),
+        ),
+      );
+    }
+    final gap = AppUI.gap;
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16.w, 16.w, 16.w, 16.h),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _saWelcome(),
+        SizedBox(height: 16.h),
+        LayoutBuilder(builder: (context, c) {
+          if (c.maxWidth <= 1050) return Column(children: [_saFeesCard(), SizedBox(height: gap), _saTodayCard()]);
+          return IntrinsicHeight(
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Expanded(flex: 7, child: _saFeesCard()),
+              SizedBox(width: gap),
+              Expanded(flex: 3, child: _saTodayCard()),
+            ]),
+          );
+        }),
+        SizedBox(height: gap),
+        LayoutBuilder(builder: (context, c) {
+          if (c.maxWidth <= 1050) {
+            return Column(children: [_saInstitutions(), SizedBox(height: gap), _saGlance(), SizedBox(height: gap), _scCollectionOverview()]);
+          }
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(flex: 3, child: Column(children: [_saInstitutions(), SizedBox(height: gap), _saGlance()])),
+            SizedBox(width: gap),
+            Expanded(flex: 2, child: _scCollectionOverview()),
+          ]);
+        }),
+      ]),
+    );
+  }
+
+  /// "Good morning, SUPERADMIN", the trust and its institutions; Manage and
+  /// Register on the right.
+  Widget _saWelcome() {
+    final name = (context.read<AuthProvider>().userName ?? '').trim();
+    final h = DateTime.now().hour;
+    final greet = h < 12 ? 'Good morning' : (h < 17 ? 'Good afternoon' : 'Good evening');
+    final n = _institutionSummaries.length;
+    final active = _institutionSummaries.where((s) => s.activeStatus).length;
+    final students = _institutionSummaries.fold<int>(0, (t, s) => t + s.studentCount);
+    return Row(children: [
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text('$greet, ', style: AppFonts.body(size: 20.sp, weight: FontWeight.w600, color: AppColors.ink2)),
+            Flexible(
+              child: Text(name.isEmpty ? 'Super Admin' : name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppFonts.heading(size: 24.sp, weight: FontWeight.w700, color: AppColors.primaryDark)),
+            ),
+            SizedBox(width: 12.w),
+            Padding(padding: EdgeInsets.only(bottom: 4.h), child: AppUI.chip('Super Admin', AppStatus.info)),
+          ]),
+          SizedBox(height: 4.h),
+          Text(
+            [
+              if (_singleSchool) _institutionSummaries.first.insName else if (_trustName.isNotEmpty) _trustName,
+              if (!_singleSchool) '$active of $n ${n == 1 ? 'institution' : 'institutions'} active',
+              '${formatIndianNumber(students)} students',
+            ].join('  ·  '),
+            key: const ValueKey('sa-welcome-line'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppUI.muted.copyWith(fontSize: 13.5.sp),
+          ),
+        ]),
+      ),
+      SizedBox(width: 16.w),
+      OutlinedButton.icon(
+        key: const ValueKey('sa-manage'),
+        style: AppUI.secondary(context),
+        onPressed: () => setState(() => _selectedNavIndex = 2),
+        icon: AppIcon.linear('buildings-2', size: 16, color: AppColors.primary),
+        label: const Text('Manage Institutions'),
+      ),
+      if (_canRegisterMore) ...[
+        SizedBox(width: 10.w),
+        ElevatedButton.icon(
+          key: const ValueKey('sa-register'),
+          style: AppUI.primary(context),
+          onPressed: () => setState(() {
+            _selectedNavIndex = 1;
+            _editInstitution = null;
+          }),
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text('Register Institution'),
+        ),
+      ],
+    ]);
+  }
+
+  /// A thin bar: [part] of the whole filled (a sliver shows for any part).
+  Widget _saBar(double part, {double height = 8}) {
+    final f = part <= 0 ? 0.0 : part.clamp(0.012, 1.0).toDouble();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(height),
+      child: Container(
+        height: height,
+        color: AppColors.segmentBg,
+        alignment: Alignment.centerLeft,
+        child: FractionallySizedBox(
+          widthFactor: f,
+          heightFactor: 1,
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(colors: [AppColors.primary, AppColors.primaryDark]),
+              borderRadius: BorderRadius.circular(height),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The trust's fees: what is due, a bar of how much is collected, and the
+  /// collected / outstanding / miscellaneous figures (each opens its list).
+  Widget _saFeesCard() {
+    final n = _institutionSummaries.length;
+    final demand = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalDemand);
+    final collected = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalCollected);
+    final pending = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalPending);
+    final misc = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalMisc);
+    String pct(double v) => '${(demand <= 0 ? 0 : v / demand * 100).toStringAsFixed(1)}%';
+    return Container(
+      key: const ValueKey('sa-fees'),
+      padding: EdgeInsets.all(AppUI.cardPad),
+      decoration: AppUI.card(),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          AppUI.iconTile('receipt-text', color: AppColors.demand),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text('TOTAL FEES DUE', style: AppUI.caps),
+              SizedBox(height: 2.h),
+              Text(n == 1 ? 'The institution, this year' : 'All $n institutions, this year', style: AppUI.muted.copyWith(fontSize: 12.5.sp)),
+            ]),
+          ),
+          TextButton(
+            key: const ValueKey('sa-fees-demand'),
+            onPressed: () => _showAggregateDrilldown(context, 'demand'),
+            child: const Text('By institution'),
+          ),
+        ]),
+        SizedBox(height: 12.h),
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(_inr(demand), key: const ValueKey('sa-fees-total'), maxLines: 1, style: AppFonts.figure(size: 32.sp, height: 1.1)),
+            ),
+          ),
+          SizedBox(width: 16.w),
+          Padding(
+            padding: EdgeInsets.only(bottom: 4.h),
+            child: Text('${pct(collected)} collected', style: AppUI.label.copyWith(fontSize: 13.sp, color: AppColors.primary)),
+          ),
+        ]),
+        SizedBox(height: 10.h),
+        _saBar(demand <= 0 ? 0 : collected / demand, height: 10),
+        SizedBox(height: 8.h),
+        IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _saStat('sa-fees-collected', AppColors.primary, 'COLLECTED', collected, '${pct(collected)} of fees due', () => _showAggregateDrilldown(context, 'collection')),
+            _saRule(),
+            _saStat('sa-fees-pending', AppColors.gold, 'OUTSTANDING', pending, '${pct(pending)} of fees due', () => _showAggregateDrilldown(context, 'pending')),
+            _saRule(),
+            _saStat('sa-fees-misc', AppColors.info, 'MISC. COLLECTION', misc, 'Outside the fee demand', null),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// Today's collection, fees and miscellaneous, on the teal card; opens the
+  /// split by institution.
+  Widget _saTodayCard() {
+    final fees = _institutionSummaries.fold<double>(0, (t, s) => t + s.todayCollected);
+    final misc = _institutionSummaries.fold<double>(0, (t, s) => t + s.todayMisc);
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final now = DateTime.now();
+    final muted = AppFonts.body(size: 12.5.sp, weight: FontWeight.w600, color: AppColors.onPrimaryMuted);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const ValueKey('sa-today'),
+        borderRadius: BorderRadius.circular(AppUI.cardRadius),
+        onTap: () => _showAggregateDrilldown(context, 'today_collection'),
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [AppColors.primary, AppColors.primaryDark]),
+            borderRadius: BorderRadius.circular(AppUI.cardRadius),
+            boxShadow: [BoxShadow(color: AppColors.primary.withValues(alpha: 0.25), blurRadius: 18, offset: const Offset(0, 8))],
+          ),
+          padding: EdgeInsets.all(AppUI.cardPad),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppColors.onPrimary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppUI.controlRadius),
+                  border: Border.all(color: AppColors.onPrimary.withValues(alpha: 0.25)),
+                ),
+                child: AppIcon.linear('calendar-tick', size: 20, color: AppColors.onPrimary),
+              ),
+              const Spacer(),
+              Text('${days[now.weekday - 1]}, ${now.day.toString().padLeft(2, '0')} ${months[now.month - 1]}', style: muted),
+            ]),
+            SizedBox(height: 14.h),
+            Text("TODAY'S COLLECTION", style: AppUI.caps.copyWith(color: AppColors.onPrimaryAccent)),
+            SizedBox(height: 4.h),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(_inr(fees + misc),
+                  key: const ValueKey('sa-today-total'), maxLines: 1, style: AppFonts.figure(size: 32.sp, color: AppColors.onPrimary, height: 1.1)),
+            ),
+            SizedBox(height: 10.h),
+            Text('Fees ${_inr(fees)}  ·  Misc. ${_inr(misc)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+            SizedBox(height: 2.h),
+            Row(children: [
+              Expanded(child: Text('Reconciled today', maxLines: 1, overflow: TextOverflow.ellipsis, style: muted.copyWith(fontWeight: FontWeight.w500))),
+              const Icon(Icons.chevron_right, size: 18, color: AppColors.onPrimaryMuted),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Under the institutions: this month's collection (against last month),
+  /// the payments waiting for approval (opens the list), concession and fine.
+  Widget _saGlance() {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final now = DateTime.now();
+    final prev = DateTime(now.year, now.month - 1);
+    String key(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}';
+    final thisMonth = _superByMonth[key(now)] ?? 0;
+    final lastMonth = _superByMonth[key(prev)] ?? 0;
+    final approval = _institutionSummaries.fold<double>(0, (t, s) => t + s.pendingApproval);
+    final concession = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalConcession);
+    final fine = _institutionSummaries.fold<double>(0, (t, s) => t + s.totalFine);
+    final change = lastMonth <= 0 ? null : (thisMonth - lastMonth) / lastMonth * 100;
+    final gap = AppUI.gap;
+    final tiles = <Widget>[
+      AppUI.kpi(
+        icon: 'calendar-1',
+        label: 'Collected in ${months[now.month - 1]}',
+        value: _inr(thisMonth),
+        sub: change == null
+            ? 'Reconciled this month'
+            : '${change >= 0 ? 'Up' : 'Down'} ${change.abs().toStringAsFixed(0)}% on ${months[prev.month - 1]}',
+      ),
+      Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('sa-approval'),
+          borderRadius: BorderRadius.circular(AppUI.cardRadius),
+          onTap: approval > 0 ? () => _showAggregateDrilldown(context, 'approval') : null,
+          child: AppUI.kpi(
+            icon: 'money-remove',
+            label: 'Awaiting approval',
+            value: _inr(approval),
+            sub: approval > 0 ? 'Payments to approve · click for the list' : 'Nothing waiting',
+            tint: AppColors.goldDark,
+          ),
+        ),
+      ),
+      AppUI.kpi(icon: 'discount-shape', label: 'Concession', value: _inr(concession), sub: 'Given this year', tint: AppColors.info),
+      AppUI.kpi(icon: 'receipt-edit', label: 'Fine collected', value: _inr(fine), sub: 'This year', tint: AppColors.error),
+    ];
+    Widget pair(Widget a, Widget b) => IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [Expanded(child: a), SizedBox(width: gap), Expanded(child: b)]),
+        );
+    return Column(key: const ValueKey('sa-glance'), children: [
+      pair(tiles[0], tiles[1]),
+      SizedBox(height: gap),
+      pair(tiles[2], tiles[3]),
+    ]);
+  }
+
+  /// Every institution (the best collected first, six shown): its code,
+  /// name and students, a bar of collected against due, outstanding, today
+  /// and status. A row opens that institution's collection by standard.
+  Widget _saInstitutions() {
+    final list = [..._institutionSummaries]..sort((a, b) => b.totalCollected.compareTo(a.totalCollected));
+    final shown = list.take(6).toList();
+    final active = list.where((s) => s.activeStatus).length;
+    return _scPanel(
+      icon: 'buildings-2',
+      title: 'Institutions',
+      subtitle: '$active active · ${list.length - active} inactive',
+      trailing: TextButton(
+        key: const ValueKey('sa-view-all'),
+        onPressed: _openAllInstitutions,
+        child: Text(list.length > shown.length ? 'View all ${list.length}' : 'Full details'),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 8.h),
+          decoration: AppUI.tableHeadBar.copyWith(borderRadius: BorderRadius.circular(8)),
+          child: Row(children: [
+            AppUI.th('Institution', flex: 5),
+            AppUI.th('Collected of fees due', flex: 5),
+            AppUI.th('Outstanding', flex: 3, align: TextAlign.right),
+            AppUI.th('Today', flex: 2, align: TextAlign.right),
+            AppUI.th('Status', flex: 2, align: TextAlign.right),
+          ]),
+        ),
+        for (final s in shown) _saInstitutionRow(s),
+      ]),
+    );
+  }
+
+  Widget _saInstitutionRow(_InstitutionFinanceSummary s) {
+    final part = s.totalDemand <= 0 ? 0.0 : s.totalCollected / s.totalDemand;
+    final c = _colorForInsCode(s.insCode);
+    final code = s.insCode.isNotEmpty ? s.insCode.toUpperCase() : (s.insName.isNotEmpty ? s.insName[0] : 'I');
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('sa-ins-${s.insId}'),
+        // that institution's collection, standard by standard
+        onTap: () => _showCourseWiseCollection(context, s),
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 12.h),
+          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.divider))),
+          child: Row(children: [
             Expanded(
-                child: AppUI.empty(
-                    icon: 'buildings-2',
-                    title: 'No institutions found',
-                    why: 'No institution has been registered yet. Use Register Institution in the menu to add one.'))
-          else
+              flex: 5,
+              child: Row(children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: c.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: c.withValues(alpha: 0.45)),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(code, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: c == AppColors.gold ? AppColors.goldDark : c)),
+                    ),
+                  ),
+                ),
+                SizedBox(width: 10.w),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text(s.insName, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.label.copyWith(fontSize: 14.sp)),
+                    SizedBox(height: 2.h),
+                    Text('${formatIndianNumber(s.studentCount)} students',
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 12.sp)),
+                  ]),
+                ),
+              ]),
+            ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.only(bottom: 8.h),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  _buildSummaryRow(),
-                  SizedBox(height: AppUI.gap),
-                  // Row 1: Institution Overview (left) + Collection Overview (right).
-                  LayoutBuilder(builder: (context, c) {
-                    if (c.maxWidth <= 1050) {
-                      return Column(children: [_scInstitutionOverview(), SizedBox(height: AppUI.gap), _scCollectionOverview()]);
-                    }
-                    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Expanded(flex: 3, child: _scInstitutionOverview()),
-                      SizedBox(width: AppUI.gap),
-                      Expanded(flex: 2, child: _scCollectionOverview()),
-                    ]);
-                  }),
-                  SizedBox(height: AppUI.gap),
-                  // Row 2: Quick Actions (full width — Collection by Mode removed;
-                  // the Collection Overview donut already shows the by-mode split).
-                  _scQuickActions(),
+              flex: 5,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12.w),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    Flexible(
+                      child: Text.rich(
+                        TextSpan(children: [
+                          TextSpan(text: _inr(s.totalCollected), style: AppUI.money.copyWith(color: AppColors.primary)),
+                          TextSpan(text: '  of ${_inr(s.totalDemand)}', style: AppUI.muted.copyWith(fontSize: 12.sp)),
+                        ]),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    SizedBox(width: 8.w),
+                    Text('${(part * 100).toStringAsFixed(1)}%', style: AppUI.label.copyWith(fontSize: 12.sp, color: AppColors.ink2)),
+                  ]),
+                  SizedBox(height: 6.h),
+                  _saBar(part, height: 6),
                 ]),
               ),
             ),
-        ],
+            Expanded(
+              flex: 3,
+              child: Text(_inr(s.totalPending), textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.money),
+            ),
+            Expanded(
+              flex: 2,
+              child: Text(_inr(s.todayCollected + s.todayMisc),
+                  textAlign: TextAlign.right, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.money.copyWith(color: AppColors.teal)),
+            ),
+            Expanded(flex: 2, child: Align(alignment: Alignment.centerRight, child: _scStatusPill(s.activeStatus))),
+          ]),
+        ),
       ),
     );
   }
@@ -1526,62 +2031,8 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     }
   }
 
-  Widget _scStatChip(String icon, Color color, String value, String label) => Container(
-        padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 12.h),
-        decoration: BoxDecoration(color: color.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(AppUI.controlRadius), border: Border.all(color: color.withValues(alpha: 0.18))),
-        child: Row(children: [
-          AppUI.iconTile(icon, color: color, size: 16),
-          SizedBox(width: 10.w),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(label.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.caps),
-            Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppFonts.figure(size: 18.sp)),
-          ])),
-        ]),
-      );
-
   Widget _scStatusPill(bool active) =>
       AppUI.chip(active ? 'Active' : 'Inactive', active ? AppStatus.success : AppStatus.danger);
-
-  Widget _scInstitutionOverview() {
-    final active = _institutionSummaries.where((s) => s.activeStatus).length;
-    final inactive = _institutionSummaries.length - active;
-    final students = _institutionSummaries.fold<int>(0, (s, e) => s + e.studentCount);
-    final top = [..._institutionSummaries]..sort((a, b) => b.totalCollected.compareTo(a.totalCollected));
-    final topN = top.take(5).toList();
-    Widget h(String t, {int flex = 2, TextAlign a = TextAlign.left}) => AppUI.th(t, flex: flex, align: a);
-    return _scPanel(
-      icon: 'buildings-2', title: 'Institution Overview', subtitle: 'Across every institution',
-      trailing: TextButton(onPressed: _openAllInstitutions, child: const Text('View all')),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: _scStatChip('tick-circle', AppColors.success, '$active', 'Active')),
-          SizedBox(width: 10.w),
-          Expanded(child: _scStatChip('close-circle', AppColors.error, '$inactive', 'Inactive')),
-          SizedBox(width: 10.w),
-          Expanded(child: _scStatChip('people', AppColors.primary, '$students', 'Students')),
-        ]),
-        SizedBox(height: 16.h),
-        Text('Top Institutions by Collection', style: AppUI.label),
-        SizedBox(height: 8.h),
-        Container(
-          padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 8.h),
-          decoration: AppUI.tableHeadBar.copyWith(borderRadius: BorderRadius.circular(8)),
-          child: Row(children: [h('INSTITUTION', flex: 4), h('COLLECTION', flex: 2, a: TextAlign.right), h('PENDING', flex: 2, a: TextAlign.right), h('STATUS', flex: 2, a: TextAlign.right)]),
-        ),
-        for (final s in topN)
-          Container(
-            padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 8.h),
-            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.divider))),
-            child: Row(children: [
-              Expanded(flex: 4, child: Text(s.insName, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.cell)),
-              Expanded(flex: 2, child: Text(_formatAmount(s.totalCollected), textAlign: TextAlign.right, style: AppUI.money.copyWith(color: AppColors.success))),
-              Expanded(flex: 2, child: Text(_formatAmount(s.totalPending), textAlign: TextAlign.right, style: AppUI.money)),
-              Expanded(flex: 2, child: Align(alignment: Alignment.centerRight, child: _scStatusPill(s.activeStatus))),
-            ]),
-          ),
-      ]),
-    );
-  }
 
   Widget _scDonutWithLegend() {
     final entries = _superByMethod.entries.where((e) => e.value > 0).toList()..sort((a, b) => b.value.compareTo(a.value));
@@ -1610,7 +2061,12 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
               Container(width: 11.w, height: 11.w, decoration: BoxDecoration(color: s.color, borderRadius: BorderRadius.circular(3.r))),
               SizedBox(width: 8.w),
               Expanded(child: Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.body)),
-              Text('${(total <= 0 ? 0 : s.value / total * 100).toStringAsFixed(0)}%', textAlign: TextAlign.right, style: AppUI.label.copyWith(color: AppColors.textSecondary)),
+              Text(_inr(s.value), textAlign: TextAlign.right, style: AppUI.money.copyWith(fontSize: 12.5.sp)),
+              SizedBox(
+                width: 44.w,
+                child: Text('${(total <= 0 ? 0 : s.value / total * 100).toStringAsFixed(0)}%',
+                    textAlign: TextAlign.right, style: AppUI.label.copyWith(color: AppColors.textSecondary)),
+              ),
             ]),
           ),
       ])),
@@ -1638,10 +2094,40 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     ]);
   }
 
-  Widget _scCollectionOverview() => _scPanel(
-        icon: 'chart-1', title: 'Collection Overview', subtitle: 'This year, reconciled payments',
-        child: Column(children: [_scDonutWithLegend(), SizedBox(height: 16.h), _scMonthlyBars()]),
-      );
+  /// The donut's total spelt out, as the school dashboard's Collection by
+  /// Mode: fee receipts + misc + advance - refunds. Null when it is fee
+  /// receipts alone (nothing to explain).
+  String? get _saModeParts {
+    final adds = [
+      if (_saModeMisc > 0) 'misc ${_inr(_saModeMisc)}',
+      if (_saModeAdvance > 0) 'advance ${_inr(_saModeAdvance)}',
+    ];
+    if (_superByMethod.isEmpty || (adds.isEmpty && _saModeRefunds <= 0)) return null;
+    return [
+      'This year: fees ${_inr(_saModeFees)}',
+      for (final a in adds) '+ $a',
+      if (_saModeRefunds > 0) '− refunds ${_inr(_saModeRefunds)}',
+    ].join(' ');
+  }
+
+  Widget _scCollectionOverview() {
+    final parts = _saModeParts;
+    return _scPanel(
+      icon: 'chart-1', title: 'Collection Overview', subtitle: 'This year, reconciled payments',
+      child: Column(children: [
+        _scDonutWithLegend(),
+        if (parts != null) ...[
+          SizedBox(height: 10.h),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(parts, key: const ValueKey('sa-mode-parts'), style: AppUI.muted),
+          ),
+        ],
+        SizedBox(height: 16.h),
+        _scMonthlyBars(),
+      ]),
+    );
+  }
 
   Widget _scCollectionByMode() {
     final total = _superByMethod.values.fold<double>(0, (s, v) => s + v);
@@ -1672,77 +2158,199 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
 
   /// Opens the full detailed institution list on its own page (from the
   /// Institution Overview "View all").
-  void _openAllInstitutions() {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => Scaffold(
-      backgroundColor: AppColors.surface,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: AppColors.textPrimary,
-        elevation: 0,
-        shape: const Border(bottom: BorderSide(color: AppColors.border)),
-        title: Row(children: [
-          AppUI.iconTile('buildings-2', size: 18),
-          SizedBox(width: 12.w),
-          Text('All Institutions', style: AppUI.cardTitle),
-        ]),
-      ),
-      body: SingleChildScrollView(
-        padding: EdgeInsets.all(16.w),
-        child: _scAllInstitutions(context),
-      ),
-    )));
-  }
+  void _openAllInstitutions() => setState(() => _allInstitutionsOpen = true);
 
-  Widget _scQuickActions() {
-    final actions = <(String, String, int)>[
-      ('user-add', 'Register Institution', 1),
-      ('buildings-2', 'Manage Institutions', 2),
-      ('setting-2', 'Settings', 3),
-    ];
-    return _scPanel(
-      icon: 'grid-1', title: 'Quick Actions',
-      child: LayoutBuilder(builder: (context, c) {
-        final perRow = c.maxWidth > 800 ? 3 : 1;
-        const gap = 12.0;
-        final w = (c.maxWidth - gap * (perRow - 1)) / perRow;
-        return Wrap(spacing: gap, runSpacing: gap, children: [
-          for (final a in actions)
-            SizedBox(
-              width: w,
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => setState(() => _selectedNavIndex = a.$3),
-                  borderRadius: BorderRadius.circular(AppUI.controlRadius),
-                  child: Container(
-                    padding: EdgeInsets.symmetric(vertical: 14.h, horizontal: 14.w),
-                    decoration: BoxDecoration(color: AppColors.primaryLight.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(AppUI.controlRadius), border: Border.all(color: AppColors.cardBorder)),
-                    child: Row(children: [
-                      AppUI.iconTile(a.$1, size: 18),
-                      SizedBox(width: 12.w),
-                      Expanded(child: Text(a.$2, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.label)),
-                    ]),
-                  ),
-                ),
-              ),
+  /// One figure in a row of figures: colour dot, CAPS label (a chevron when it
+  /// opens something), the amount, a short line under it.
+  Widget _saStat(String key, Color c, String label, double value, String sub, VoidCallback? onTap) {
+    final body = Padding(
+      padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Container(width: 9, height: 9, decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(3))),
+          SizedBox(width: 7.w),
+          Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.caps)),
+          if (onTap != null) ...[const Spacer(), const Icon(Icons.chevron_right, size: 16, color: AppColors.ink3)],
+        ]),
+        SizedBox(height: 6.h),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(_inr(value), maxLines: 1, style: AppFonts.figure(size: 20.sp, height: 1.15)),
+        ),
+        SizedBox(height: 2.h),
+        Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 12.sp)),
+      ]),
+    );
+    return Expanded(
+      child: onTap == null
+          ? body
+          : Material(
+              color: Colors.transparent,
+              child: InkWell(key: ValueKey(key), borderRadius: BorderRadius.circular(AppUI.controlRadius), onTap: onTap, child: body),
             ),
-        ]);
-      }),
     );
   }
 
-  Widget _scAllInstitutions(BuildContext context) => _scPanel(
-        icon: 'buildings-2', title: 'All Institutions', subtitle: 'Detailed finance',
-        trailing: Text('${_institutionSummaries.length} institutions', style: AppUI.muted),
-        child: ListView.separated(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          itemCount: _institutionSummaries.length,
-          separatorBuilder: (_, __) => SizedBox(height: 12.h),
-          itemBuilder: (context, i) => _buildInstitutionCard(context, _institutionSummaries[i]),
+  Widget _saRule() => Container(width: 1, margin: EdgeInsets.symmetric(vertical: 6.h), color: AppColors.divider);
+
+  /// Institutions in full (user, 2026-12-01: "redesign"; was a separate
+  /// window of eight same-looking tiles): inside the dashboard with a Back
+  /// bar, one card per institution -- its fees position on top (due, a
+  /// collected bar, collected / outstanding / concession), the day and the
+  /// rest under it (today, pending approval, miscellaneous, fine). Every figure
+  /// that opened a breakdown still opens it.
+  Widget _allInstitutionsPage() {
+    final list = [..._institutionSummaries]..sort((a, b) => a.insId.compareTo(b.insId));
+    final single = _singleSchool;
+    final n = list.length;
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(16.w),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // the Back bar, as the other pages opened from the dashboard
+        Container(
+          padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
+          decoration: AppUI.card(),
+          child: Row(children: [
+            ElevatedButton.icon(
+              key: const ValueKey('sa-all-back'),
+              style: AppUI.primary(context),
+              onPressed: () => setState(() => _allInstitutionsOpen = false),
+              icon: const AppIcon.linear('Chevron Left', size: 14, color: Colors.white),
+              label: const Text('Back'),
+            ),
+            SizedBox(width: 16.w),
+            Text('Dashboard', style: AppUI.muted),
+            Padding(padding: EdgeInsets.symmetric(horizontal: 6.w), child: const Icon(Icons.chevron_right, size: 16, color: AppColors.ink3)),
+            Flexible(
+              child: Text(single ? 'Full details' : 'Institutions in full',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.label.copyWith(fontSize: 14.sp)),
+            ),
+            const Spacer(),
+            if (!single) AppUI.chip(n == 1 ? '1 institution' : '$n institutions', AppStatus.info),
+          ]),
         ),
-      );
+        for (final s in list) ...[SizedBox(height: AppUI.gap), _institutionFullCard(s)],
+      ]),
+    );
+  }
+
+  Widget _institutionFullCard(_InstitutionFinanceSummary s) {
+    final c = _colorForInsCode(s.insCode);
+    final code = s.insCode.isNotEmpty ? s.insCode.toUpperCase() : (s.insName.isNotEmpty ? s.insName[0] : 'I');
+    final due = s.totalDemand;
+    String pct(double v) => '${(due <= 0 ? 0 : v / due * 100).toStringAsFixed(1)}%';
+    final today = s.todayCollected + s.todayMisc;
+    return Container(
+      key: ValueKey('sa-full-${s.insId}'),
+      clipBehavior: Clip.antiAlias,
+      decoration: AppUI.card(),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // who
+        Padding(
+          padding: EdgeInsets.fromLTRB(AppUI.cardPad, 16.h, AppUI.cardPad, 14.h),
+          child: Row(children: [
+            Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: c.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.withValues(alpha: 0.45)),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                  child: Text(code, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c == AppColors.gold ? AppColors.goldDark : c)),
+                ),
+              ),
+            ),
+            SizedBox(width: 14.w),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(s.insName, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.cardTitle),
+                SizedBox(height: 2.h),
+                Text('${formatIndianNumber(s.studentCount)} students  ·  Today ${_inr(today)}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 12.5.sp)),
+              ]),
+            ),
+            SizedBox(width: 12.w),
+            _scStatusPill(s.activeStatus),
+            SizedBox(width: 12.w),
+            OutlinedButton.icon(
+              key: ValueKey('sa-full-standard-${s.insId}'),
+              style: AppUI.secondary(context),
+              onPressed: () => _showCourseWiseCollection(context, s),
+              icon: const AppIcon.linear('chart-1', size: 16, color: AppColors.primary),
+              label: Text(schoolTerm('Course-wise collection')),
+            ),
+          ]),
+        ),
+        const Divider(height: 1, color: AppColors.divider),
+        // the fees: due, a collected bar, collected / outstanding / concession
+        Padding(
+          padding: EdgeInsets.fromLTRB(AppUI.cardPad, 14.h, AppUI.cardPad, 8.h),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text('TOTAL FEES DUE', style: AppUI.caps),
+                SizedBox(height: 4.h),
+                Text(_inr(due), maxLines: 1, style: AppFonts.figure(size: 26.sp, height: 1.1)),
+              ]),
+              SizedBox(width: 14.w),
+              Padding(
+                padding: EdgeInsets.only(bottom: 3.h),
+                child: Text('${pct(s.totalCollected)} collected', style: AppUI.label.copyWith(fontSize: 13.sp, color: AppColors.primary)),
+              ),
+              const Spacer(),
+              TextButton(
+                key: ValueKey('sa-full-due-${s.insId}'),
+                onPressed: () => _showRegArrDialog(context, s.insId, 'demand', 'Total Fees Due', AppColors.demand, 'receipt-2', s.totalDemand),
+                child: const Text('Regular and arrear split'),
+              ),
+            ]),
+            SizedBox(height: 10.h),
+            _saBar(due <= 0 ? 0 : s.totalCollected / due, height: 8),
+            SizedBox(height: 6.h),
+            IntrinsicHeight(
+              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _saStat('sa-full-collected-${s.insId}', AppColors.primary, 'COLLECTED', s.totalCollected, '${pct(s.totalCollected)} of fees due',
+                    () => _showRegArrDialog(context, s.insId, 'paid', 'Total Collected', AppColors.success, 'money-recive', s.totalCollected)),
+                _saRule(),
+                _saStat('sa-full-pending-${s.insId}', AppColors.gold, 'OUTSTANDING', s.totalPending, '${pct(s.totalPending)} of fees due',
+                    () => _showRegArrDialog(context, s.insId, 'pending', 'Outstanding', AppColors.today, 'wallet-money', s.totalPending)),
+                _saRule(),
+                _saStat('sa-full-concession-${s.insId}', AppColors.info, 'CONCESSION', s.totalConcession, 'Given this year', null),
+              ]),
+            ),
+          ]),
+        ),
+        // the day and the other money
+        Container(
+          padding: EdgeInsets.symmetric(horizontal: AppUI.cardPad - 14.w, vertical: 6.h),
+          decoration: const BoxDecoration(
+            color: AppColors.sunken,
+            border: Border(top: BorderSide(color: AppColors.divider)),
+          ),
+          child: IntrinsicHeight(
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _saStat('sa-full-today-${s.insId}', AppColors.teal, "TODAY'S COLLECTION", today,
+                  'Fees ${_inr(s.todayCollected)} · Misc. ${_inr(s.todayMisc)}', () => _showTodayBreakdown(context, s)),
+              _saRule(),
+              _saStat('sa-full-approval-${s.insId}', AppColors.goldDark, 'PENDING APPROVAL', s.pendingApproval,
+                  s.pendingApproval > 0 ? 'Waiting to be approved' : 'Nothing waiting', () => _showPendingApprovalDialog(context, s)),
+              _saRule(),
+              _saStat('sa-full-misc-${s.insId}', AppColors.info, 'MISC. COLLECTION', s.totalMisc, 'Outside the fee demand', null),
+              _saRule(),
+              _saStat('sa-full-fine-${s.insId}', AppColors.error, 'FINE COLLECTED', s.totalFine, 'Late fees', null),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
 
   Widget _buildMobileDashboardHome(BuildContext context) {
     if (_loadingFinanceData) {
@@ -2133,91 +2741,6 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     });
   }
 
-  Widget _buildSummaryRow() {
-    final totalDemand =
-        _institutionSummaries.fold<double>(0, (sum, s) => sum + s.totalDemand);
-    final totalCollection = _institutionSummaries.fold<double>(
-        0, (sum, s) => sum + s.totalCollected);
-    final totalTodayCollection = _institutionSummaries.fold<double>(
-        0, (sum, s) => sum + s.todayCollected + s.todayMisc);
-    final totalPending = _institutionSummaries.fold<double>(
-        0, (sum, s) => sum + s.totalPending);
-    final totalMisc = _institutionSummaries.fold<double>(0, (sum, s) => sum + s.totalMisc);
-    final totalStudents = _institutionSummaries.fold<int>(0, (sum, s) => sum + s.studentCount);
-    final activeCount = _institutionSummaries.where((s) => s.activeStatus).length;
-    return LayoutBuilder(builder: (context, c) {
-      final w = c.maxWidth;
-      const gap = 12.0;
-      // 7 KPI cards across on wide screens (matches the reference), stepping
-      // down to 4 then 2 as width shrinks.
-      final cols = w < 600 ? 2 : (w < 1150 ? 4 : 7);
-      final cardWidth = (w - gap * (cols - 1)) / cols;
-      final collectedPct = totalDemand <= 0 ? 0.0 : (totalCollection / totalDemand * 100).clamp(0, 100);
-      final pendingPct = totalDemand <= 0 ? 0.0 : (totalPending / totalDemand * 100).clamp(0, 100);
-      final cards = <Widget>[
-        // Non-interactive KPI cards (no drill-down), with real subtitles.
-        SizedBox(width: cardWidth, child: _buildSummaryCard('wallet-1', AppColors.demand, _inr(totalDemand), 'Total Demand', subtitle: 'For the trust')),
-        SizedBox(width: cardWidth, child: _buildSummaryCard('tick-circle', AppColors.success, _inr(totalCollection), 'Collected', subtitle: '${collectedPct.toStringAsFixed(1)}% collected', subtitleColor: AppColors.success)),
-        SizedBox(width: cardWidth, child: _buildSummaryCard('receipt-2', AppColors.accent, _inr(totalMisc), 'Misc. Collection', subtitle: 'Miscellaneous fees')),
-        SizedBox(width: cardWidth, child: _todayCard(_inr(totalTodayCollection))),
-        SizedBox(width: cardWidth, child: _buildSummaryCard('timer', AppColors.warning, _inr(totalPending), 'Outstanding', subtitle: '${pendingPct.toStringAsFixed(1)}% pending', subtitleColor: AppColors.error)),
-        SizedBox(width: cardWidth, child: _buildSummaryCard('buildings-2', AppColors.primary, '$activeCount of ${_institutionSummaries.length}', 'Institutions', subtitle: 'Active Institutions')),
-        SizedBox(width: cardWidth, child: _buildSummaryCard('people', AppColors.today, '$totalStudents', 'Total Students', subtitle: 'Across institutions')),
-      ];
-      return Wrap(spacing: gap, runSpacing: gap, children: cards);
-    });
-  }
-
-  Widget _buildSummaryCard(String icon, Color iconColor, String value, String label, {String? subtitle, Color? subtitleColor}) {
-    // AppUI.kpi layout (icon tile, CAPS label, 20/800 value, muted sub),
-    // composed locally so long amounts scale down instead of ellipsizing.
-    return Container(
-      padding: EdgeInsets.all(16.w),
-      decoration: AppUI.card(),
-      child: Row(children: [
-        AppUI.iconTile(icon, color: iconColor),
-        SizedBox(width: 12.w),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            // the label shrinks a little rather than end in "..."
-            AppFitText(label.toUpperCase(), style: AppUI.caps),
-            SizedBox(height: 4.h),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(value, maxLines: 1, style: AppFonts.figure(size: 24.sp, height: 1.15)),
-            ),
-            if (subtitle != null) ...[
-              SizedBox(height: 2.h),
-              Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: subtitleColor == null ? AppUI.muted : AppUI.muted.copyWith(color: subtitleColor, fontWeight: FontWeight.w700)),
-            ],
-          ]),
-        ),
-      ]),
-    );
-  }
-
-  /// Today's collection as the teal card the institution dashboard uses.
-  Widget _todayCard(String value) => Container(
-        padding: EdgeInsets.all(16.w),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [AppColors.primary, AppColors.primaryDark]),
-          borderRadius: BorderRadius.circular(AppUI.cardRadius),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          AppFitText("TODAY'S COLLECTION", style: AppUI.caps.copyWith(color: AppColors.onPrimaryAccent)),
-          SizedBox(height: 4.h),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(value, maxLines: 1, style: AppFonts.figure(size: 24.sp, color: AppColors.onPrimary, height: 1.15)),
-          ),
-          SizedBox(height: 2.h),
-          Text('Reconciled today', maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: AppFonts.body(size: 12.5.sp, weight: FontWeight.w600, color: AppColors.onPrimaryMuted)),
-        ]),
-      );
-
   String _inr(double amount) => '\u20B9${formatIndianNumber(amount)}';
 
   void _showAggregateDrilldown(BuildContext context, String mode) {
@@ -2226,116 +2749,6 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
 
   String _formatAmount(double amount) {
     return formatIndianNumber(amount);
-  }
-
-  Widget _buildInstitutionCard(
-      BuildContext context, _InstitutionFinanceSummary s) {
-    return Container(
-      padding: EdgeInsets.all(AppUI.cardPad),
-      decoration: AppUI.card(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Builder(builder: (_) {
-                final codeColor = _colorForInsCode(s.insCode);
-                return Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: codeColor.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: codeColor.withValues(alpha: 0.55), width: 1.2),
-                  ),
-                  child: Center(
-                    child: Text(
-                      s.insCode.isNotEmpty
-                          ? s.insCode.toUpperCase()
-                          : (s.insName.isNotEmpty ? s.insName[0] : 'I'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: codeColor,
-                      ),
-                    ),
-                  ),
-                );
-              }),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(s.insName,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppUI.cardTitle),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              AppUI.chip(s.activeStatus ? 'Active' : 'Inactive',
-                  s.activeStatus ? AppStatus.success : AppStatus.neutral),
-            ],
-          ),
-          const SizedBox(height: 14),
-          LayoutBuilder(builder: (context, c) {
-            final w = c.maxWidth;
-            // Adaptive layout: stack vertically on mobile, 2-col on tablet,
-            // single row on desktop.
-            const gap = 12.0;
-            // The same 8 finance figures the institution admin sees on its own
-            // dashboard, in the same order, so the breakdown matches exactly.
-            final feesDue = _buildFinanceTile('Total Fees Due', s.totalDemand, AppColors.demand,
-                icon: 'receipt-2', onTap: () => _showRegArrDialog(context, s.insId, 'demand', 'Total Fees Due', AppColors.demand, 'receipt-2', s.totalDemand));
-            final collected = _buildFinanceTile('Total Collected', s.totalCollected, AppColors.success,
-                icon: 'tick-circle', onTap: () => _showRegArrDialog(context, s.insId, 'paid', 'Total Collected', AppColors.success, 'money-recive', s.totalCollected));
-            final misc = _buildFinanceTile('Miscellaneous Collection', s.totalMisc, AppColors.accent, icon: 'receipt-2');
-            final fine = _buildFinanceTile('Fine Collected', s.totalFine, AppColors.error, icon: 'receipt-edit');
-            final concession = _buildFinanceTile('Concession', s.totalConcession, AppColors.info, icon: 'discount-shape');
-            final today = _buildFinanceTile("Today's Collection", s.todayCollected + s.todayMisc, AppColors.today,
-                icon: 'calendar', onTap: () => _showTodayBreakdown(context, s));
-            final pendingApproval = _buildFinanceTile('Pending Approval', s.pendingApproval, AppColors.warning,
-                icon: 'money-remove', onTap: () => _showPendingApprovalDialog(context, s));
-            final outstanding = _buildFinanceTile('Outstanding', s.totalPending, AppColors.today,
-                icon: 'wallet-money', onTap: () => _showRegArrDialog(context, s.insId, 'pending', 'Outstanding', AppColors.today, 'wallet-money', s.totalPending));
-            final tiles = [feesDue, collected, misc, fine, concession, today, pendingApproval, outstanding];
-
-            if (w < 600) {
-              // Mobile: stack vertically.
-              return Column(children: [
-                for (var i = 0; i < tiles.length; i++) ...[if (i > 0) SizedBox(height: gap), tiles[i]],
-              ]);
-            }
-            // Rows of N Expanded tiles.
-            Widget rowOf(List<Widget> row) => IntrinsicHeight(
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    for (var i = 0; i < row.length; i++) ...[if (i > 0) SizedBox(width: gap), Expanded(child: row[i])],
-                  ]),
-                );
-            if (w < 1000) {
-              // Tablet: 2 per row → 4 rows.
-              return Column(children: [
-                rowOf([feesDue, collected]), SizedBox(height: gap),
-                rowOf([misc, fine]), SizedBox(height: gap),
-                rowOf([concession, today]), SizedBox(height: gap),
-                rowOf([pendingApproval, outstanding]),
-              ]);
-            }
-            // Desktop: 4 per row → 2 rows (matches the admin KPI grid).
-            return Column(children: [
-              rowOf([feesDue, collected, misc, fine]),
-              SizedBox(height: gap),
-              rowOf([concession, today, pendingApproval, outstanding]),
-            ]);
-          }),
-        ],
-      ),
-    );
   }
 
   Widget _buildCollectionPendingTile(_InstitutionFinanceSummary s, Color collectionColor, Color pendingColor) {
@@ -2375,52 +2788,6 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
         ),
       ),
     );
-  }
-
-  Widget _buildFinanceTile(String label, double amount, Color color,
-      {String icon = 'wallet-1', VoidCallback? onTap}) {
-    final tile = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-      decoration: BoxDecoration(
-        // Light tinted tile in the metric's own colour, matching the trust-level
-        // summary cards above. (This previously hardcoded AppColors.accent for
-        // the icon and ignored `color`, so every tile rendered the same blue.)
-        color: color.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(AppUI.controlRadius),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Row(
-        children: [
-          AppUI.iconTile(icon, color: color),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(label.toUpperCase(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppUI.caps),
-                const SizedBox(height: 4),
-                Text(_formatAmount(amount),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 20.sp, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
-              ],
-            ),
-          ),
-          if (onTap != null)
-            AppIcon.linear('Chevron Right', size: 16, color: AppColors.textSecondary),
-        ],
-      ),
-    );
-    return onTap != null
-        ? InkWell(
-            borderRadius: BorderRadius.circular(AppUI.controlRadius),
-            onTap: onTap,
-            child: tile)
-        : tile;
   }
 
   void _showCourseWiseCollection(
@@ -2618,7 +2985,8 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
                   Text('${list.length} payment${list.length == 1 ? '' : 's'} • ${_formatAmount(total)} awaiting reconciliation', style: AppUI.muted),
                   SizedBox(height: 14.h),
                   if (list.isEmpty)
-                    SizedBox(height: 160.h, child: AppUI.empty(icon: 'tick-circle', title: 'Nothing pending', why: 'Every payment for this institution has been reconciled.'))
+                    // its own height: a fixed 160 cut it off by 20px (user, 2026-12-01)
+                    AppUI.empty(icon: 'tick-circle', title: 'Nothing pending', why: 'Every payment for this institution has been reconciled.')
                   else
                     Flexible(child: ListView.separated(
                       shrinkWrap: true,
@@ -2960,11 +3328,14 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
               style: OutlinedButton.styleFrom(padding: EdgeInsets.zero, minimumSize: Size(AppUI.controlHeight(context), AppUI.controlHeight(context))),
               child: const AppIcon('refresh', size: 17, color: AppColors.primary),
             ),
-            ElevatedButton.icon(
-              onPressed: () => setState(() { _editInstitution = null; _selectedNavIndex = 1; }),
-              icon: const AppIcon('add', size: 16, color: Colors.white),
-              label: const Text('Register Institution'),
-            ),
+            // a trust only (user, 2026-12-01: "remove for single institution")
+            if (_canRegisterMore)
+              ElevatedButton.icon(
+                key: const ValueKey('sa-manage-register'),
+                onPressed: () => setState(() { _editInstitution = null; _selectedNavIndex = 1; }),
+                icon: const AppIcon('add', size: 16, color: Colors.white),
+                label: const Text('Register Institution'),
+              ),
           ]),
         ]),
       );
@@ -3467,6 +3838,13 @@ class _CourseWiseCollectionPageState extends State<_CourseWiseCollectionPage> {
   @override
   void initState() {
     super.initState();
+    // Standard / Section on a school (the dashboard asks too; this page may
+    // open before that answer is in)
+    if (!SupabaseService.isSchoolLayout) {
+      SupabaseService.probeSchoolDatabase().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
     if (widget.todayOnly && widget.mode == 'collection') {
       final now = DateTime.now();
       _filterFrom = DateTime(now.year, now.month, now.day);
@@ -3869,6 +4247,13 @@ class _CourseWiseCollectionPageState extends State<_CourseWiseCollectionPage> {
   /// Renders the course breakdown as a grouped register — each course is a
   /// section with an accent header, its per-class rows, and a S.Total row,
   /// matching the Date-wise Paid Collection Register style.
+  /// How many courses (standards) and classes (sections) the rows cover.
+  String _countLine() {
+    final courses = {for (final r in _rows) '${r['course'] ?? 'Other'}'}.length;
+    final classes = _rows.length;
+    return schoolTerm('$courses ${courses == 1 ? 'course' : 'courses'} · $classes ${classes == 1 ? 'class' : 'classes'}');
+  }
+
   Widget _buildCourseBreakdownTable(double rowPadH) {
     final grouped = <String, List<Map<String, dynamic>>>{};
     for (final r in _rows) {
@@ -4143,8 +4528,8 @@ class _CourseWiseCollectionPageState extends State<_CourseWiseCollectionPage> {
                                 Text(schoolTerm('Course-wise Breakdown'),
                                     style: AppUI.cardTitle),
                                 const Spacer(),
-                                Text(schoolTerm('${_rows.length} ${_rows.length == 1 ? "course" : "courses"}'),
-                                    style: AppUI.muted),
+                                // "5 standards · 13 sections": a row is a section
+                                Text(_countLine(), style: AppUI.muted),
                               ],
                             ),
                           ),
@@ -4283,6 +4668,9 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
   File? _trustLogoFile;
   String? _trustLogoFileName;
   bool _savingTrust = false;
+  // Trust Settings only for a trust (shown once that is known)
+  bool _singleSchool = false;
+  bool _trustKnown = false;
   bool _saving = false;
   bool _showCurrent = false;
   bool _showNew = false;
@@ -4302,15 +4690,22 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
     try {
       final row = await SupabaseService.client
           .from('trust')
-          .select('trust_name, trust_logo')
+          .select('*') // single_school may not be there (set up before 2026-12-01)
           .eq('trust_id', 1)
           .maybeSingle();
-      if (!mounted || row == null) return;
+      // a single school has no trust to set (see isSingleSchool)
+      final schools = await SupabaseService.client.from('institution').select('ins_id');
+      if (!mounted) return;
       setState(() {
-        _trustNameCtrl.text = (row['trust_name'] as String?) ?? '';
-        _trustLogoUrl = row['trust_logo'] as String?;
+        _trustNameCtrl.text = (row?['trust_name'] as String?) ?? '';
+        _trustLogoUrl = row?['trust_logo'] as String?;
+        _singleSchool = isSingleSchool(row?['single_school'] == true, (schools as List).length);
+        _trustKnown = true;
       });
-    } catch (_) {}
+    } catch (_) {
+      // could not tell: show the trust card as before
+      if (mounted) setState(() => _trustKnown = true);
+    }
   }
 
   Future<void> _pickTrustLogo() async {
@@ -4438,125 +4833,297 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
     super.dispose();
   }
 
-  Widget _buildTrustCard(bool isMobile) {
+  // ── the page (user, 2026-12-01: "redesign") ──────────────────────────────
+  // Left: who is signed in (a profile card; the username, email and mobile
+  // were read-only boxes, now plain information) and, for a trust, the trust
+  // card. Right: Change Password on its own, with a live checklist; the
+  // button turns on only when it can succeed. Same RPCs as before.
+
+  /// One line of the profile: icon, what it is, the value.
+  Widget _infoRow(String icon, String label, String value, {String? key}) => Padding(
+        key: key == null ? null : ValueKey(key),
+        padding: EdgeInsets.symmetric(vertical: 9.h),
+        child: Row(children: [
+          AppUI.iconTile(icon, size: 16),
+          SizedBox(width: 12.w),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(label.toUpperCase(), style: AppUI.caps),
+              SizedBox(height: 2.h),
+              Text(value.isEmpty ? 'Not given' : value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: value.isEmpty ? AppUI.muted : AppUI.body.copyWith(fontWeight: FontWeight.w600)),
+            ]),
+          ),
+        ]),
+      );
+
+  Widget _profileCard() {
+    final name = _usernameCtrl.text.trim();
     return Container(
-      margin: EdgeInsets.only(bottom: AppUI.gap),
+      key: const ValueKey('sa-settings-profile'),
       clipBehavior: Clip.antiAlias,
       decoration: AppUI.card(),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(isMobile ? 16 : 20, 20, isMobile ? 16 : 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AppUI.cardHeader(
-              icon: 'buildings-2',
-              title: 'Trust Settings',
-              subtitle: 'Name shown at the top of the super-admin dashboard',
-            ),
-            const SizedBox(height: 20),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _label('Trust Name'),
-                      TextFormField(
-                        controller: _trustNameCtrl,
-                        readOnly: true,
-                        canRequestFocus: false,
-                        decoration: _inputDec('e.g. Krishnaswamy Educational Trust'),
-                        style: _fieldStyle(),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _label('Trust Logo (optional)'),
-                      Row(
-                        children: [
-                          Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(AppUI.controlRadius),
-                              border: Border.all(color: AppColors.cardBorder),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: _trustLogoFile != null
-                                ? Image.file(_trustLogoFile!, fit: BoxFit.cover)
-                                : ((_trustLogoUrl ?? '').isNotEmpty
-                                    ? Image.network(
-                                        _trustLogoUrl!,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Center(
-                                          child: AppIcon('image', color: AppColors.textSecondary, size: 22),
-                                        ),
-                                      )
-                                    : Center(
-                                        child: AppIcon('image', color: AppColors.textSecondary, size: 22),
-                                      )),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _trustLogoFileName ?? (((_trustLogoUrl ?? '').isNotEmpty) ? 'Current logo' : 'No logo selected'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppUI.label,
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  children: [
-                                    OutlinedButton.icon(
-                                      onPressed: _pickTrustLogo,
-                                      icon: AppIcon('document-upload', size: 14, color: AppColors.primary),
-                                      label: Text(_trustLogoFile == null && (_trustLogoUrl ?? '').isEmpty ? 'Choose file' : 'Change'),
-                                    ),
-                                    if (_trustLogoFile != null || (_trustLogoUrl ?? '').isNotEmpty) ...[
-                                      const SizedBox(width: 8),
-                                      TextButton(
-                                        onPressed: () => setState(() {
-                                          _trustLogoFile = null;
-                                          _trustLogoFileName = null;
-                                          _trustLogoUrl = null;
-                                        }),
-                                        style: TextButton.styleFrom(foregroundColor: AppColors.error),
-                                        child: const Text('Remove'),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 28),
-            Center(
-              child: ElevatedButton.icon(
-                onPressed: _savingTrust ? null : _saveTrust,
-                icon: _savingTrust
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                    : AppIcon('save-2', size: 18, color: Colors.white),
-                label: Text(_savingTrust ? 'Saving…' : 'Save'),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // the person: initial on a teal tile, name, role
+        Container(
+          padding: EdgeInsets.fromLTRB(AppUI.cardPad, 22.h, AppUI.cardPad, 18.h),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [AppColors.primaryTint, AppColors.card]),
+            border: Border(bottom: BorderSide(color: AppColors.divider)),
+          ),
+          child: Row(children: [
+            Container(
+              width: 64,
+              height: 64,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [AppColors.primary, AppColors.primaryDark]),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.gold, width: 2),
+                boxShadow: [BoxShadow(color: AppColors.primary.withValues(alpha: 0.25), blurRadius: 14, offset: const Offset(0, 6))],
               ),
+              child: Text(name.isEmpty ? 'S' : name[0].toUpperCase(), style: AppFonts.heading(size: 30, color: AppColors.onPrimary)),
+            ),
+            SizedBox(width: 16.w),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(name.isEmpty ? 'Super Admin' : name,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.cardTitle.copyWith(fontSize: 20.sp)),
+                SizedBox(height: 6.h),
+                Row(children: [
+                  AppUI.chip('Super Admin', AppStatus.info),
+                ]),
+              ]),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(AppUI.cardPad, 8.h, AppUI.cardPad, 8.h),
+          child: Column(children: [
+            _infoRow('user', 'Username', _usernameCtrl.text.trim(), key: 'sa-settings-username'),
+            _infoRow('sms', 'Email', _emailCtrl.text.trim(), key: 'sa-settings-email'),
+            _infoRow('call', 'Mobile Number', _phoneCtrl.text.trim(), key: 'sa-settings-mobile'),
+            _infoRow('login', 'Signs in on', 'The Super Admin tab of Sign In'),
+          ]),
+        ),
+        Container(
+          padding: EdgeInsets.symmetric(horizontal: AppUI.cardPad, vertical: 12.h),
+          color: AppColors.sunken,
+          child: Row(children: [
+            const Icon(Icons.info_outline, size: 15, color: AppColors.ink3),
+            SizedBox(width: 8.w),
+            Expanded(child: Text('The username, email and mobile cannot be changed here.', style: AppUI.muted.copyWith(fontSize: 12.5.sp))),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// A trust's name (read-only) and logo (optional, saved with Save).
+  Widget _buildTrustCard(bool isMobile) {
+    final hasLogo = _trustLogoFile != null || (_trustLogoUrl ?? '').isNotEmpty;
+    return Container(
+      key: const ValueKey('sa-settings-trust'),
+      padding: EdgeInsets.all(AppUI.cardPad),
+      decoration: AppUI.card(),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        AppUI.cardHeader(icon: 'buildings-2', title: 'Trust', subtitle: 'The name and logo at the top of the Super Admin pages'),
+        SizedBox(height: 16.h),
+        Row(children: [
+          // the logo tile: click to choose one
+          InkWell(
+            borderRadius: BorderRadius.circular(AppUI.controlRadius),
+            onTap: _pickTrustLogo,
+            child: Container(
+              width: 72,
+              height: 72,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(AppUI.controlRadius),
+                border: Border.all(color: AppColors.cardBorder),
+              ),
+              child: _trustLogoFile != null
+                  ? Image.file(_trustLogoFile!, fit: BoxFit.cover)
+                  : ((_trustLogoUrl ?? '').isNotEmpty
+                      ? Image.network(_trustLogoUrl!,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const Center(child: AppIcon('image', color: AppColors.textSecondary, size: 22)))
+                      : const Center(child: AppIcon('gallery-add', color: AppColors.textSecondary, size: 22))),
+            ),
+          ),
+          SizedBox(width: 14.w),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text('TRUST NAME', style: AppUI.caps),
+              SizedBox(height: 2.h),
+              Text(_trustNameCtrl.text.trim().isEmpty ? 'Not given' : _trustNameCtrl.text.trim(),
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: AppUI.label.copyWith(fontSize: 15.sp)),
+              SizedBox(height: 4.h),
+              Text(_trustLogoFileName ?? (hasLogo ? 'Logo set' : 'No logo yet (optional), PNG or JPG'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 12.5.sp)),
+            ]),
+          ),
+        ]),
+        SizedBox(height: 16.h),
+        Row(children: [
+          OutlinedButton.icon(
+            style: AppUI.secondary(context),
+            onPressed: _pickTrustLogo,
+            icon: const AppIcon('document-upload', size: 14, color: AppColors.primary),
+            label: Text(hasLogo ? 'Change logo' : 'Choose logo'),
+          ),
+          if (hasLogo) ...[
+            SizedBox(width: 8.w),
+            TextButton(
+              onPressed: () => setState(() {
+                _trustLogoFile = null;
+                _trustLogoFileName = null;
+                _trustLogoUrl = null;
+              }),
+              style: TextButton.styleFrom(foregroundColor: AppColors.error),
+              child: const Text('Remove'),
             ),
           ],
+          const Spacer(),
+          ElevatedButton.icon(
+            key: const ValueKey('sa-trust-save'),
+            style: AppUI.primary(context),
+            onPressed: _savingTrust ? null : _saveTrust,
+            icon: _savingTrust
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const AppIcon('save-2', size: 16, color: Colors.white),
+            label: Text(_savingTrust ? 'Saving…' : 'Save'),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  /// A password box with its show / hide eye.
+  Widget _pwdField(String key, String label, TextEditingController c, String hint, bool shown, VoidCallback toggle,
+          {bool required = false, String? Function(String?)? validator}) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _label(label, required: required),
+        TextFormField(
+          key: ValueKey(key),
+          controller: c,
+          obscureText: !shown,
+          onChanged: (_) => setState(() {}),
+          decoration: _inputDec(
+            hint,
+            filled: c.text.isNotEmpty,
+            suffix: IconButton(
+              tooltip: shown ? 'Hide' : 'Show',
+              icon: AppIcon(shown ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
+              onPressed: toggle,
+            ),
+          ),
+          style: _fieldStyle(),
+          validator: validator,
+        ),
+      ]);
+
+  /// One line of the password checklist: a tick when met.
+  Widget _check(String key, bool ok, String text) => Padding(
+        key: ValueKey(key),
+        padding: EdgeInsets.symmetric(vertical: 3.h),
+        child: Row(children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 18,
+            height: 18,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: ok ? AppColors.primary : AppColors.card,
+              shape: BoxShape.circle,
+              border: Border.all(color: ok ? AppColors.primary : AppColors.lineStrong),
+            ),
+            child: ok ? const Icon(Icons.check, size: 12, color: AppColors.onPrimary) : null,
+          ),
+          SizedBox(width: 10.w),
+          Text(text, style: AppUI.body.copyWith(fontSize: 13.sp, color: ok ? AppColors.ink : AppColors.ink3)),
+        ]),
+      );
+
+  Widget _passwordCard(bool isMobile) {
+    final current = _currentPwdCtrl.text, next = _newPwdCtrl.text, again = _confirmPwdCtrl.text;
+    final longEnough = next.length >= 6;
+    final matches = next.isNotEmpty && again == next;
+    final differs = next.isNotEmpty && next != current;
+    final ready = current.isNotEmpty && longEnough && matches && differs && !_saving;
+    final newField = _pwdField('sa-pwd-new', 'New Password', _newPwdCtrl, 'At least 6 characters', _showNew,
+        () => setState(() => _showNew = !_showNew),
+        required: true, validator: (v) => (v ?? '').length < 6 ? 'Use at least 6 characters' : null);
+    final againField = _pwdField('sa-pwd-confirm', 'Confirm New Password', _confirmPwdCtrl, 'Type it again', _showConfirm,
+        () => setState(() => _showConfirm = !_showConfirm),
+        required: true, validator: (v) => v != _newPwdCtrl.text ? 'Passwords do not match' : null);
+    return Container(
+      key: const ValueKey('sa-settings-password'),
+      clipBehavior: Clip.antiAlias,
+      decoration: AppUI.card(),
+      child: Form(
+        key: _formKey,
+        child: FocusTraversalGroup(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: EdgeInsets.all(AppUI.cardPad),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+                AppUI.cardHeader(icon: 'lock', title: 'Change Password', subtitle: 'The password you sign in with on the Super Admin tab'),
+                SizedBox(height: 18.h),
+                _pwdField('sa-pwd-current', 'Current Password', _currentPwdCtrl, 'Your password now', _showCurrent,
+                    () => setState(() => _showCurrent = !_showCurrent),
+                    required: true, validator: (v) => (v ?? '').isEmpty ? 'Enter your current password' : null),
+                SizedBox(height: 14.h),
+                if (isMobile) ...[newField, SizedBox(height: 14.h), againField]
+                else
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(child: newField),
+                    SizedBox(width: 14.w),
+                    Expanded(child: againField),
+                  ]),
+                SizedBox(height: 16.h),
+                // what the new password needs, ticked as it is typed
+                Container(
+                  key: const ValueKey('sa-pwd-checks'),
+                  padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
+                  decoration: BoxDecoration(
+                    color: AppColors.sunken,
+                    borderRadius: BorderRadius.circular(AppUI.controlRadius),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    _check('sa-pwd-check-length', longEnough, 'At least 6 characters'),
+                    _check('sa-pwd-check-match', matches, 'Both new passwords are the same'),
+                    _check('sa-pwd-check-differs', differs, 'Not the same as the current password'),
+                  ]),
+                ),
+              ]),
+            ),
+            // the foot: required note, then the button
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: AppUI.cardPad, vertical: 12.h),
+              decoration: const BoxDecoration(
+                color: AppColors.sunken,
+                border: Border(top: BorderSide(color: AppColors.divider)),
+              ),
+              child: Row(children: [
+                AppUI.requiredNote(),
+                const Spacer(),
+                ElevatedButton.icon(
+                  key: const ValueKey('sa-pwd-save'),
+                  style: AppUI.primary(context),
+                  onPressed: ready ? _save : null,
+                  icon: _saving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const AppIcon('lock', size: 16, color: Colors.white),
+                  label: Text(_saving ? 'Saving…' : 'Change Password'),
+                ),
+              ]),
+            ),
+          ]),
         ),
       ),
     );
@@ -4610,7 +5177,8 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Account settings saved'), backgroundColor: AppColors.success),
+          SnackBar(content: Text(_newPwdCtrl.text.isNotEmpty ? 'Password changed. Use the new one next time you sign in.' : 'Account settings saved'),
+              backgroundColor: AppColors.success),
         );
         _currentPwdCtrl.clear();
         _newPwdCtrl.clear();
@@ -4631,15 +5199,6 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
 
   TextStyle _fieldStyle() => AppUI.fieldText(context);
 
-  String? _validateEmail(String? v) {
-    final t = (v ?? '').trim();
-    if (t.isEmpty) return 'Enter an email address';
-    if (!RegExp(r'^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$').hasMatch(t)) {
-      return 'Enter a valid email address';
-    }
-    return null;
-  }
-
   // [filled] = the field has a value (accent edge); the shared kit field.
   InputDecoration _inputDec(String hint, {Widget? suffix, bool filled = false}) =>
       AppUI.field(context, hint, filled: filled, suffix: suffix).copyWith(
@@ -4651,237 +5210,24 @@ class _SuperAdminSettingsState extends State<_SuperAdminSettings> {
   @override
   Widget build(BuildContext context) {
     final isMobile = MediaQuery.of(context).size.width <= 800;
-    return Padding(
+    final trust = _trustKnown && !_singleSchool;
+    final left = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _profileCard(),
+      if (trust) ...[SizedBox(height: AppUI.gap), _buildTrustCard(isMobile)],
+    ]);
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          _buildTrustCard(isMobile),
-          Container(
-            clipBehavior: Clip.antiAlias,
-            decoration: AppUI.card(),
-            child: Form(
-              key: _formKey,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(isMobile ? 16 : 20, 20, isMobile ? 16 : 20, 20),
-                child: FocusTraversalGroup(
-                  child: Column(
-                  children: [
-                    AppUI.cardHeader(
-                      icon: 'setting-2',
-                      title: 'Account Settings',
-                      subtitle: 'Manage your account credentials',
-                    ),
-              const SizedBox(height: 24),
-              if (isMobile) ...[
-                _label('Username', required: true),
-                TextFormField(
-                  controller: _usernameCtrl,
-                  readOnly: true,
-                  canRequestFocus: false,
-                  decoration: _inputDec('Enter username', filled: _usernameCtrl.text.trim().isNotEmpty),
-                  style: _fieldStyle().copyWith(color: _usernameCtrl.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                  validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter a username' : null,
-                ),
-                const SizedBox(height: 14),
-                _label('Email', required: true),
-                TextFormField(
-                  controller: _emailCtrl,
-                  readOnly: true,
-                  canRequestFocus: false,
-                  decoration: _inputDec('Enter email', filled: _emailCtrl.text.trim().isNotEmpty),
-                  style: _fieldStyle().copyWith(color: _emailCtrl.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                  keyboardType: TextInputType.emailAddress,
-                  autocorrect: false,
-                  validator: _validateEmail,
-                ),
-              ] else
-                Row(children: [
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    _label('Username', required: true),
-                    TextFormField(
-                      controller: _usernameCtrl,
-                      readOnly: true,
-                      canRequestFocus: false,
-                      decoration: _inputDec('Enter username', filled: _usernameCtrl.text.trim().isNotEmpty),
-                      style: _fieldStyle().copyWith(color: _usernameCtrl.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter a username' : null,
-                    ),
-                  ])),
-                  const SizedBox(width: 14),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    _label('Email', required: true),
-                    TextFormField(
-                      controller: _emailCtrl,
-                      readOnly: true,
-                      canRequestFocus: false,
-                      decoration: _inputDec('Enter email', filled: _emailCtrl.text.trim().isNotEmpty),
-                      style: _fieldStyle().copyWith(color: _emailCtrl.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                      keyboardType: TextInputType.emailAddress,
-                      autocorrect: false,
-                      validator: _validateEmail,
-                    ),
-                  ])),
-                ]),
-              const SizedBox(height: 14),
-              _label('Mobile Number'),
-              TextFormField(
-                controller: _phoneCtrl,
-                readOnly: true,
-                canRequestFocus: false,
-                decoration: _inputDec('Enter 10-digit mobile number', filled: _phoneCtrl.text.trim().isNotEmpty),
-                style: _fieldStyle().copyWith(color: _phoneCtrl.text.trim().isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                onChanged: (_) => setState(() {}),
-                keyboardType: TextInputType.phone,
-                inputFormatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(10),
-                ],
-                validator: (v) {
-                  final t = (v ?? '').trim();
-                  if (t.isEmpty) return null; // optional
-                  if (!RegExp(r'^[6-9]\d{9}$').hasMatch(t)) {
-                    return 'Enter a valid 10-digit mobile number';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 24),
-              AppUI.cardHeader(
-                icon: 'lock',
-                title: 'Change Password',
-                subtitle: 'Leave new password blank to keep current',
-              ),
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _label('Current Password', required: true),
-              ),
-              TextFormField(
-                controller: _currentPwdCtrl,
-                obscureText: !_showCurrent,
-                onChanged: (_) => setState(() {}),
-                decoration: _inputDec(
-                  'Enter current password',
-                  filled: _currentPwdCtrl.text.isNotEmpty,
-                  suffix: IconButton(
-                    icon: AppIcon(_showCurrent ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
-                    onPressed: () => setState(() => _showCurrent = !_showCurrent),
-                  ),
-                ),
-                style: _fieldStyle().copyWith(color: _currentPwdCtrl.text.isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                validator: (v) => (v == null || v.isEmpty) ? 'Enter your current password to save changes' : null,
-              ),
-              const SizedBox(height: 14),
-              if (isMobile) ...[
-                _label('New Password'),
-                TextFormField(
-                  controller: _newPwdCtrl,
-                  obscureText: !_showNew,
-                  onChanged: (_) => setState(() {}),
-                  decoration: _inputDec(
-                    'Leave blank to keep current',
-                    filled: _newPwdCtrl.text.isNotEmpty,
-                    suffix: IconButton(
-                      icon: AppIcon(_showNew ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
-                      onPressed: () => setState(() => _showNew = !_showNew),
-                    ),
-                  ),
-                  style: _fieldStyle().copyWith(color: _newPwdCtrl.text.isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                  validator: (v) {
-                    if (v != null && v.isNotEmpty && v.length < 6) return 'Use at least 6 characters';
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 14),
-                _label('Confirm New Password'),
-                TextFormField(
-                  controller: _confirmPwdCtrl,
-                  obscureText: !_showConfirm,
-                  onChanged: (_) => setState(() {}),
-                  decoration: _inputDec(
-                    'Re-enter new password',
-                    filled: _confirmPwdCtrl.text.isNotEmpty,
-                    suffix: IconButton(
-                      icon: AppIcon(_showConfirm ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
-                      onPressed: () => setState(() => _showConfirm = !_showConfirm),
-                    ),
-                  ),
-                  style: _fieldStyle().copyWith(color: _confirmPwdCtrl.text.isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                  validator: (v) {
-                    if (_newPwdCtrl.text.isEmpty) return null;
-                    if (v != _newPwdCtrl.text) return 'Passwords do not match';
-                    return null;
-                  },
-                ),
-              ] else
-                Row(children: [
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    _label('New Password'),
-                    TextFormField(
-                      controller: _newPwdCtrl,
-                      obscureText: !_showNew,
-                      onChanged: (_) => setState(() {}),
-                      decoration: _inputDec(
-                        'Leave blank to keep current',
-                        filled: _newPwdCtrl.text.isNotEmpty,
-                        suffix: IconButton(
-                          icon: AppIcon(_showNew ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
-                          onPressed: () => setState(() => _showNew = !_showNew),
-                        ),
-                      ),
-                      style: _fieldStyle().copyWith(color: _newPwdCtrl.text.isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                      validator: (v) {
-                        if (v != null && v.isNotEmpty && v.length < 6) return 'Use at least 6 characters';
-                        return null;
-                      },
-                    ),
-                  ])),
-                  const SizedBox(width: 14),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    _label('Confirm New Password'),
-                    TextFormField(
-                      controller: _confirmPwdCtrl,
-                      obscureText: !_showConfirm,
-                      onChanged: (_) => setState(() {}),
-                      decoration: _inputDec(
-                        'Re-enter new password',
-                        filled: _confirmPwdCtrl.text.isNotEmpty,
-                        suffix: IconButton(
-                          icon: AppIcon(_showConfirm ? 'eye-slash' : 'eye', size: 16, color: AppColors.textSecondary),
-                          onPressed: () => setState(() => _showConfirm = !_showConfirm),
-                        ),
-                      ),
-                      style: _fieldStyle().copyWith(color: _confirmPwdCtrl.text.isNotEmpty ? AppColors.accent : null, fontWeight: FontWeight.w600),
-                      validator: (v) {
-                        if (_newPwdCtrl.text.isEmpty) return null;
-                        if (v != _newPwdCtrl.text) return 'Passwords do not match';
-                        return null;
-                      },
-                    ),
-                  ])),
-                ]),
-              const SizedBox(height: 28),
-              Center(
-                child: ElevatedButton.icon(
-                  onPressed: _saving ? null : _save,
-                  icon: _saving
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : AppIcon('save-2', size: 18, color: Colors.white),
-                  label: Text(_saving ? 'Saving…' : 'Save'),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Center(child: AppUI.requiredNote()),
-            ],
-                  ),
-                ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
+      child: LayoutBuilder(builder: (context, c) {
+        if (c.maxWidth < 1000) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [left, SizedBox(height: AppUI.gap), _passwordCard(isMobile)]);
+        }
+        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(flex: 4, child: left),
+          SizedBox(width: AppUI.gap),
+          Expanded(flex: 6, child: _passwordCard(isMobile)),
+        ]);
+      }),
+    );
   }
 }
 
@@ -5223,3 +5569,12 @@ class _ScBars extends CustomPainter {
   @override
   bool shouldRepaint(_ScBars old) => old.values != values || old.maxV != maxV;
 }
+
+/// Whether the database is a single school rather than a trust (user,
+/// 2026-12-01: "for single instiution don't required trust"): first setup's
+/// "A single school" sets public.trust.single_school, and there is one
+/// institution. Not guessed from the names any more: a trust may be named
+/// as its one school ("this test db have trust setup but on superadmin only
+/// one instituion option").
+bool isSingleSchool(bool setUpAsSingleSchool, int schoolCount) =>
+    setUpAsSingleSchool && schoolCount == 1;

@@ -24,8 +24,8 @@ import 'attendance_common.dart';
 ///                      staff roles into this"); the teacher pickers offer only them
 ///   Sections           which sections take attendance: stream, class
 ///                      teacher (class in-charge), room
-///   Calendar           holidays, half days, weekly offs (a Sunday with no
-///                      entry is a weekly off; any other day works)
+///   Calendar           holidays, half days, weekly offs, term by term (a
+///                      Sunday with no entry is a weekly off; any other day works)
 ///   Who Marks          the first-hour teacher of FN / AN for each weekday
 ///   Settings           the school's rules. The marks are fixed: P, A, L, OD, LT
 ///                      (the Status Codes card was removed, user 2026-11-24)
@@ -267,7 +267,8 @@ class _YearTermsTabState extends State<_YearTermsTab> {
         if (!taken.contains('TERM ${roman[i]}')) 'Term ${roman[i]}'
     ].take(2).toList();
     final name = TextEditingController(text: attText(t?['term_name']));
-    final days = TextEditingController(text: attText(t?['planned_working_days']));
+    final days = TextEditingController(text: _termDays(t?['planned_working_days']));
+    final counted = _termDays(t?['calendar_days']);
     DateTime? from = attParse(t?['start_date']) ?? gap?.$1;
     DateTime? to = attParse(t?['end_date']) ?? gap?.$2;
     final ok = await showDialog<bool>(
@@ -328,7 +329,7 @@ class _YearTermsTabState extends State<_YearTermsTab> {
                       controller: days,
                       style: AppUI.fieldText(ctx),
                       inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-                      decoration: AppUI.field(ctx, 'Optional'))),
+                      decoration: AppUI.field(ctx, counted.isEmpty ? 'Optional' : 'Optional -- the Calendar counts $counted'))),
             ]),
           ),
           actions: [
@@ -606,6 +607,30 @@ class _YearTermsTabState extends State<_YearTermsTab> {
     );
   }
 
+  /// Planned days of a term (user 2026-12-02: "planned days shows empty"):
+  /// the published number when the office typed one in Edit Term, else the
+  /// working days the Calendar counts (att_lookups' calendar_days).
+  Widget _plannedDays(Map<String, dynamic> t) {
+    final typed = _termDays(t['planned_working_days']);
+    final counted = _termDays(t['calendar_days']);
+    if (typed.isNotEmpty) {
+      return Tooltip(
+          message: counted.isEmpty || counted == typed ? 'As published' : 'As published. The Calendar counts $counted.',
+          child: Text(typed, style: AppUI.cell));
+    }
+    if (counted.isEmpty) return Text('-', style: AppUI.cell);
+    return Tooltip(
+      message: 'Counted from the Calendar: every day of the term except Sundays, holidays and days marked off (a half day is 0.5). '
+          'Type the published number in Edit Term to show that instead.',
+      child: Text.rich(
+          key: ValueKey('term-days-${attInt(t['term_id'])}'),
+          TextSpan(children: [
+            TextSpan(text: counted, style: AppUI.cell),
+            TextSpan(text: '  from Calendar', style: AppUI.muted.copyWith(fontSize: 11.5.sp)),
+          ])),
+    );
+  }
+
   Widget _termRow(Map<String, dynamic> s, Map<String, dynamic> t, Color tone) {
     final a = attParse(t['start_date']), b = attParse(t['end_date']);
     final now = a != null && b != null && !_today.isBefore(a) && !_today.isAfter(b);
@@ -630,7 +655,7 @@ class _YearTermsTabState extends State<_YearTermsTab> {
         ),
         Expanded(flex: 2, child: Text(attShow(t['start_date']), style: AppUI.cell)),
         Expanded(flex: 2, child: Text(attShow(t['end_date']), style: AppUI.cell)),
-        Expanded(flex: 2, child: Text(attText(t['planned_working_days']).isEmpty ? '-' : attText(t['planned_working_days']), style: AppUI.cell)),
+        Expanded(flex: 2, child: _plannedDays(t)),
         Expanded(flex: 2, child: Text('${attInt(t['sheets'])}', style: AppUI.cell)),
         SizedBox(
           width: 96,
@@ -643,6 +668,13 @@ class _YearTermsTabState extends State<_YearTermsTab> {
       ]),
     );
   }
+}
+
+/// A term's day count as shown: 153.5 stays, 77.0 shows as 77, empty if none.
+String _termDays(dynamic v) {
+  final n = v is num ? v : num.tryParse(attText(v));
+  if (n == null) return '';
+  return n == n.roundToDouble() ? '${n.round()}' : n.toStringAsFixed(1);
 }
 
 // ── Attendance Staff ─────────────────────────────────────────────────────────
@@ -1250,32 +1282,165 @@ class _CalendarTab extends StatefulWidget {
   State<_CalendarTab> createState() => _CalendarTabState();
 }
 
+/// Redesigned (user, 2026-12-01: "remove stream selection and add term
+/// selection and redesign"): no stream dropdown; the terms sit as tabs across
+/// the top (dates, how far through, NOW on today's). The picked term decides
+/// the month buttons, the counts and the Holidays & Special Days list; its
+/// days show in full, another term's days are faded (a tap shows that term).
+/// A school with more than one stream sees "CBSE · Term I" on the tabs.
 class _CalendarTabState extends State<_CalendarTab> {
-  int? _ay;
+  int? _termId;
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
+
+  /// The stream year whose calendar is in [_days].
+  int? _loadedAy;
   List<Map<String, dynamic>> _days = const [];
   bool _loading = false;
+
+  /// The term colours, as Year & Terms paints them.
+  static const _tones = [AppColors.primary, AppColors.gold, AppColors.teal, AppColors.info, AppColors.error];
 
   @override
   void initState() {
     super.initState();
-    final ys = _streamYears(widget.l);
-    if (ys.isNotEmpty) {
-      _ay = attInt(ys.first['academic_year_id']);
-      final today = attParse(widget.l['today']) ?? DateTime.now();
-      final s = attParse(ys.first['start_date']);
-      final e = attParse(ys.first['end_date']);
-      if (s != null && e != null && (today.isBefore(s) || today.isAfter(e))) _month = DateTime(s.year, s.month);
-      _load();
+    _pickStart();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CalendarTab old) {
+    super.didUpdateWidget(old);
+    // the term shown is gone (removed in Year & Terms): start again
+    if (_term == null) {
+      _pickStart();
+      if (_ay != _loadedAy) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _load();
+        });
+      }
     }
   }
 
+  /// Today, by the server's clock.
+  DateTime get _today => DateUtils.dateOnly(attParse(widget.l['today']) ?? DateTime.now());
+
+  List<Map<String, dynamic>> get _years => _streamYears(widget.l);
+
+  /// Every term of every stream year: stream by stream, each in date order
+  /// (the order Year & Terms colours them in).
+  List<Map<String, dynamic>> get _allTerms {
+    final ays = [for (final y in _years) attInt(y['academic_year_id'])];
+    return [
+      for (final t in _list(widget.l, 'terms'))
+        if (ays.contains(attInt(t['academic_year_id']))) t
+    ]..sort((a, b) {
+        final s = ays.indexOf(attInt(a['academic_year_id'])).compareTo(ays.indexOf(attInt(b['academic_year_id'])));
+        return s != 0 ? s : attText(a['start_date']).compareTo(attText(b['start_date']));
+      });
+  }
+
+  /// The term picked.
+  Map<String, dynamic>? get _term {
+    for (final t in _allTerms) {
+      if (attInt(t['term_id']) == _termId) return t;
+    }
+    return null;
+  }
+
+  /// The stream year shown: the picked term's.
+  int? get _ay {
+    final t = _term;
+    if (t != null) return attInt(t['academic_year_id']);
+    return _years.isEmpty ? null : attInt(_years.first['academic_year_id']);
+  }
+
   Map<String, dynamic>? get _year {
-    for (final y in _streamYears(widget.l)) {
+    for (final y in _years) {
       if (attInt(y['academic_year_id']) == _ay) return y;
     }
     return null;
   }
+
+  /// The terms of the stream year shown.
+  List<Map<String, dynamic>> get _terms => [
+        for (final t in _allTerms)
+          if (attInt(t['academic_year_id']) == _ay) t
+      ];
+
+  static bool _covers(Map<String, dynamic> t, DateTime d) {
+    final s = attParse(t['start_date']), e = attParse(t['end_date']);
+    return s != null && e != null && !d.isBefore(s) && !d.isAfter(e);
+  }
+
+  /// The term a date falls in (of the stream shown); null = none (no
+  /// attendance can be taken).
+  Map<String, dynamic>? _termOf(DateTime d) {
+    for (final t in _terms) {
+      if (_covers(t, d)) return t;
+    }
+    return null;
+  }
+
+  /// The term today falls in, the shown stream's first; null = none.
+  Map<String, dynamic>? get _todayTerm {
+    final today = _today;
+    final hits = [
+      for (final t in _allTerms)
+        if (_covers(t, today)) t
+    ];
+    if (hits.isEmpty) return null;
+    return hits.firstWhere((t) => attInt(t['academic_year_id']) == _ay, orElse: () => hits.first);
+  }
+
+  /// Opens on today's term; else the next to start; else the last one.
+  void _pickStart() {
+    final all = _allTerms;
+    var pick = _todayTerm;
+    if (pick == null) {
+      for (final t in all) {
+        if (attParse(t['start_date'])?.isAfter(_today) ?? false) {
+          pick = t;
+          break;
+        }
+      }
+    }
+    pick ??= all.isEmpty ? null : all.last;
+    _termId = pick == null ? null : attInt(pick['term_id']);
+    _month = _startMonth(pick);
+  }
+
+  /// Today's month when the term has today, else the term's first month.
+  DateTime _startMonth(Map<String, dynamic>? t) {
+    final today = _today;
+    final s = attParse(t?['start_date']);
+    if (t == null || s == null || _covers(t, today)) return DateTime(today.year, today.month);
+    return DateTime(s.year, s.month);
+  }
+
+  void _pickTerm(Map<String, dynamic> t, {DateTime? month}) {
+    setState(() {
+      _termId = attInt(t['term_id']);
+      _month = month ?? _startMonth(t);
+    });
+    if (_ay != _loadedAy) _load();
+  }
+
+  /// The months a term runs through.
+  static List<DateTime> _termMonths(Map<String, dynamic> t) {
+    final s = attParse(t['start_date']), e = attParse(t['end_date']);
+    if (s == null || e == null) return const [];
+    return [for (var m = DateTime(s.year, s.month); !m.isAfter(DateTime(e.year, e.month)); m = DateTime(m.year, m.month + 1)) m];
+  }
+
+  /// "Term II", or "CBSE · Term II" when more than one stream has terms.
+  String _termName(Map<String, dynamic> t, bool multi) {
+    if (!multi) return attText(t['term_name']);
+    final ay = attInt(t['academic_year_id']);
+    final y = _years.firstWhere((y) => attInt(y['academic_year_id']) == ay, orElse: () => const {});
+    return '${attText(y['stream_code'])} · ${attText(t['term_name'])}';
+  }
+
+  bool get _multi => {for (final t in _allTerms) attInt(t['academic_year_id'])}.length > 1;
 
   Future<void> _load() async {
     final ay = _ay;
@@ -1283,7 +1448,12 @@ class _CalendarTabState extends State<_CalendarTab> {
     setState(() => _loading = true);
     try {
       final d = await AttendanceService.calendar(ay);
-      if (mounted) setState(() => _days = d);
+      if (mounted) {
+        setState(() {
+          _days = d;
+          _loadedAy = ay;
+        });
+      }
     } catch (e) {
       if (mounted) attError(context, e);
     } finally {
@@ -1299,98 +1469,40 @@ class _CalendarTabState extends State<_CalendarTab> {
     return null;
   }
 
-  /// The stream year's terms, in order (user, 2026-11-25: "include term on
-  /// calender").
-  List<Map<String, dynamic>> get _terms => [
-        for (final t in _list(widget.l, 'terms'))
-          if (attInt(t['academic_year_id']) == _ay) t
-      ]..sort((a, b) => attInt(a['term_seq']).compareTo(attInt(b['term_seq'])));
-
-  /// The term a date falls in; null = none (no attendance can be taken).
-  Map<String, dynamic>? _termOf(DateTime d) {
-    for (final t in _terms) {
-      final s = attParse(t['start_date']), e = attParse(t['end_date']);
-      if (s != null && e != null && !d.isBefore(s) && !d.isAfter(e)) return t;
-    }
-    return null;
-  }
-
-  /// Today, by the server's clock.
-  DateTime get _today => DateUtils.dateOnly(attParse(widget.l['today']) ?? DateTime.now());
-
   /// A day of the calendar: inside the stream's year and a term. Only one
   /// that is not over can be changed (user, 2026-11-25: "if the date is
   /// finished cannot edit").
   bool _inTerm(DateTime d, DateTime? ys, DateTime? ye) =>
       ys != null && ye != null && !d.isBefore(ys) && !d.isAfter(ye) && _termOf(d) != null;
 
-  /// The terms in the month shown (each with its dates), and why some days
-  /// are greyed when a day of the year in it has no term.
-  Widget _termLine(DateTime? ys, DateTime? ye) {
-    final first = DateTime(_month.year, _month.month), last = DateTime(_month.year, _month.month + 1, 0);
-    final shown = [
-      for (final t in _terms)
-        if (!(attParse(t['start_date'])?.isAfter(last) ?? true) && !(attParse(t['end_date'])?.isBefore(first) ?? true)) t
-    ];
-    var gap = false;
-    for (var d = first; !d.isAfter(last); d = DateTime(d.year, d.month, d.day + 1)) {
-      if (ys != null && ye != null && !d.isBefore(ys) && !d.isAfter(ye) && _termOf(d) == null) gap = true;
-    }
-    if (shown.isEmpty && !gap) return const SizedBox.shrink();
-    return Padding(
-      padding: EdgeInsets.only(bottom: 10.h),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Wrap(spacing: 8.w, runSpacing: 6.h, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          for (final t in shown)
-            Container(
-              key: ValueKey('cal-term-${attInt(t['term_id'])}'),
-              padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 4.h),
-              decoration: BoxDecoration(
-                color: AppColors.primaryTint,
-                borderRadius: BorderRadius.circular(8.r),
-                border: Border.all(color: AppColors.primaryLine),
-              ),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(attText(t['term_name']), style: AppUI.label.copyWith(color: AppColors.primaryText)),
-                SizedBox(width: 8.w),
-                Text('${attDate(attParse(t['start_date'])!)} to ${attDate(attParse(t['end_date'])!)}', style: AppUI.muted),
-              ]),
-            ),
-          if (gap)
-            Text(
-                _terms.isEmpty
-                    ? 'Add the terms in Year & Terms first: the calendar opens for the terms\' dates.'
-                    : 'Greyed days are outside the terms and cannot be changed: add the term in Year & Terms.',
-                key: const ValueKey('cal-term-gap'),
-                style: AppUI.muted.copyWith(color: AppColors.error)),
-        ]),
-      ),
-    );
-  }
-
-  /// The month's term days: working days (a half day counts as half),
-  /// holidays and weekly offs.
-  (double, int, int) _monthCounts(DateTime? ys, DateTime? ye) {
+  /// The picked term's days from [from] to [to]: working days (a half day
+  /// counts as half) and how many of each kind.
+  ({double work, int holiday, int half, int exam, int event, int off}) _counts(Map<String, dynamic> t, DateTime from, DateTime to) {
     double work = 0;
-    var hol = 0, off = 0;
-    final last = DateTime(_month.year, _month.month + 1, 0).day;
-    for (var d = 1; d <= last; d++) {
-      final date = DateTime(_month.year, _month.month, d);
-      if (!_inTerm(date, ys, ye)) continue;
-      final r = _row(date);
-      switch (_look(date).$1) {
+    var holiday = 0, half = 0, exam = 0, event = 0, off = 0;
+    for (var d = from; !d.isAfter(to); d = DateTime(d.year, d.month, d.day + 1)) {
+      if (!_covers(t, d)) continue;
+      final r = _row(d);
+      final whole = r == null || (r['fn_working'] != false && r['an_working'] != false) ? 1.0 : 0.5;
+      switch (_look(d).$1) {
         case 'HOLIDAY':
-          hol++;
+          holiday++;
         case 'WEEKEND':
           off++;
         case 'HALF_DAY':
+          half++;
           work += 0.5;
+        case 'EXAM':
+          exam++;
+          work += whole;
+        case 'EVENT':
+          event++;
+          work += whole;
         default:
-          work += r == null || (r['fn_working'] != false && r['an_working'] != false) ? 1 : 0.5;
+          work += whole;
       }
     }
-    return (work, hol, off);
+    return (work: work, holiday: holiday, half: half, exam: exam, event: event, off: off);
   }
 
   static String _half(double v) => v == v.roundToDouble() ? '${v.toInt()}' : '${v.floor()}½';
@@ -1476,7 +1588,7 @@ class _CalendarTabState extends State<_CalendarTab> {
                     _drop<int?>(ctx,
                         value: div,
                         items: [
-                          (null, 'Whole stream'),
+                          (null, 'Whole school'),
                           for (final dv in divisions) (attInt(dv['div_id']), attText(dv['divname'])),
                         ],
                         onChanged: (v) => set(() => div = v))),
@@ -1534,7 +1646,8 @@ class _CalendarTabState extends State<_CalendarTab> {
           content: SizedBox(
             width: 420,
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Marked for the whole of this stream\'s year. Days already in the calendar, or already entered, are left as they are.', style: AppUI.muted),
+              Text('Marked on the days of every term this year. Days already in the calendar, or already entered, are left as they are.',
+                  style: AppUI.muted),
               CheckboxListTile(
                   contentPadding: EdgeInsets.zero, value: sunday, onChanged: (v) => set(() => sunday = v ?? false), title: const Text('Every Sunday')),
               CheckboxListTile(
@@ -1568,6 +1681,207 @@ class _CalendarTabState extends State<_CalendarTab> {
     }
   }
 
+  // ── the term tabs ──────────────────────────────────────────────────────
+  /// The terms side by side; scrolls sideways only when they do not fit.
+  Widget _termTabs() {
+    final all = _allTerms;
+    final multi = _multi;
+    Color tone(Map<String, dynamic> t) {
+      final same = [
+        for (final x in all)
+          if (attInt(x['academic_year_id']) == attInt(t['academic_year_id'])) x
+      ];
+      return _tones[same.indexOf(t) % _tones.length];
+    }
+
+    return LayoutBuilder(builder: (context, c) {
+      final gap = 10.w;
+      const minW = 200.0;
+      final fits = all.length * minW + (all.length - 1) * gap <= c.maxWidth;
+      // (no LayoutBuilder inside: IntrinsicHeight cannot measure one)
+      final each = fits && all.isNotEmpty ? (c.maxWidth - (all.length - 1) * gap) / all.length : minW;
+      final tabs = [for (final t in all) _termTab(t, tone(t), multi, wide: each >= 270)];
+      if (fits) {
+        return IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (var i = 0; i < tabs.length; i++) ...[if (i > 0) SizedBox(width: gap), Expanded(child: tabs[i])],
+          ]),
+        );
+      }
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (var i = 0; i < tabs.length; i++) ...[if (i > 0) SizedBox(width: gap), SizedBox(width: minW, child: tabs[i])],
+          ]),
+        ),
+      );
+    });
+  }
+
+  /// A term: colour, name, NOW / OVER, its dates and how far through it is.
+  /// [wide]: room for "Day 1 of 90" beside the dates.
+  Widget _termTab(Map<String, dynamic> t, Color tone, bool multi, {bool wide = false}) {
+    final id = attInt(t['term_id']);
+    final sel = id == _termId;
+    final s = attParse(t['start_date']), e = attParse(t['end_date']);
+    final today = _today;
+    final total = s == null || e == null ? 0 : e.difference(s).inDays + 1;
+    final now = _covers(t, today);
+    final over = e != null && today.isAfter(e);
+    final done = over ? total : (now ? today.difference(s!).inDays + 1 : 0);
+    return Material(
+      color: sel ? AppColors.primaryTint : AppColors.card,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12.r),
+        side: BorderSide(color: sel ? AppColors.primary : AppColors.line, width: sel ? 1.6 : 1),
+      ),
+      child: InkWell(
+        key: ValueKey('cal-term-$id'),
+        onTap: sel ? null : () => _pickTerm(t),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(12.w, 9.h, 12.w, 10.h),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Container(width: 10, height: 10, decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(3))),
+              SizedBox(width: 8.w),
+              Expanded(
+                child: Text(_termName(t, multi),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppUI.label.copyWith(fontSize: 13.5.sp, color: sel ? AppColors.primaryText : AppColors.ink)),
+              ),
+              if (now)
+                AppUI.chip('Now', AppStatus.success)
+              else if (over)
+                Text('OVER', style: AppUI.caps.copyWith(fontSize: 10.sp))
+              else
+                Text('TO COME', style: AppUI.caps.copyWith(fontSize: 10.sp, color: AppColors.teal)),
+            ]),
+            SizedBox(height: 3.h),
+            // the dates always whole; "Day 1 of 90" beside them when there is room
+            Row(children: [
+              Expanded(
+                child: Text(s == null || e == null ? '-' : '${attDate(s)} to ${attDate(e)}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 12.sp)),
+              ),
+              if (wide) ...[
+                SizedBox(width: 8.w),
+                Text(now ? 'Day $done of $total' : '$total days', style: AppUI.muted.copyWith(fontSize: 11.sp)),
+              ],
+            ]),
+            SizedBox(height: 7.h),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(value: total == 0 ? 0 : done / total, minHeight: 4, color: tone, backgroundColor: AppColors.segmentBg),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  // ── the month ──────────────────────────────────────────────────────────
+  /// "December 2026" with the month's counts under it; the term's months as
+  /// buttons on the right, then Today.
+  Widget _monthRow(Map<String, dynamic> t, DateTime today) {
+    final todayTerm = _todayTerm;
+    final atToday = todayTerm != null && attInt(todayTerm['term_id']) == _termId && _month.year == today.year && _month.month == today.month;
+    return Row(children: [
+      Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text('${_kMonthsLong[_month.month - 1]} ${_month.year}', key: const ValueKey('cal-month'), maxLines: 1, style: AppUI.cardTitle.copyWith(fontSize: 18.sp)),
+        SizedBox(height: 2.h),
+        _summary(t),
+      ]),
+      SizedBox(width: 16.w),
+      Expanded(
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.center, spacing: 6.w, runSpacing: 6.h, children: [
+            for (final m in _termMonths(t)) _monthPill(m, today),
+            SizedBox(width: 4.w),
+            OutlinedButton(
+                key: const ValueKey('cal-today'),
+                style: AppUI.secondary(context),
+                onPressed: atToday || todayTerm == null ? null : () => _pickTerm(todayTerm, month: DateTime(today.year, today.month)),
+                child: const Text('Today')),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  Widget _monthPill(DateTime m, DateTime today) {
+    final sel = m.year == _month.year && m.month == _month.month;
+    final isNow = m.year == today.year && m.month == today.month;
+    return Tooltip(
+      message: '${_kMonthsLong[m.month - 1]} ${m.year}',
+      child: InkWell(
+        key: ValueKey('cal-mon-${m.year}-${m.month}'),
+        borderRadius: BorderRadius.circular(20),
+        onTap: sel ? null : () => setState(() => _month = m),
+        child: Container(
+          padding: EdgeInsets.symmetric(horizontal: 13.w, vertical: 6.h),
+          decoration: BoxDecoration(
+            color: sel ? AppColors.primary : (isNow ? AppColors.primaryTint : AppColors.card),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: sel ? AppColors.primary : (isNow ? AppColors.primaryLine : AppColors.line)),
+          ),
+          child: Text(kAttMonths[m.month - 1],
+              style: TextStyle(
+                  fontSize: 12.5.sp, fontWeight: FontWeight.w700, color: sel ? AppColors.onPrimary : (isNow ? AppColors.primary : AppColors.ink2))),
+        ),
+      ),
+    );
+  }
+
+  /// "20½ working days · 1 holiday · 5 weekly offs": the picked term's days
+  /// in the month shown.
+  Widget _summary(Map<String, dynamic> t) {
+    final first = DateTime(_month.year, _month.month), last = DateTime(_month.year, _month.month + 1, 0);
+    final c = _counts(t, first, last);
+    TextSpan n(String v) => TextSpan(text: v, style: AppUI.label.copyWith(fontSize: 13.sp));
+    TextSpan w(String v) => TextSpan(text: v, style: AppUI.muted);
+    return Text.rich(
+      key: const ValueKey('cal-summary'),
+      TextSpan(children: [
+        n(_half(c.work)), w(c.work == 1 ? ' working day' : ' working days'), w('  ·  '),
+        n('${c.holiday}'), w(c.holiday == 1 ? ' holiday' : ' holidays'), w('  ·  '),
+        n('${c.off}'), w(c.off == 1 ? ' weekly off' : ' weekly offs'),
+      ]),
+    );
+  }
+
+  /// A day of the month inside the year that no term covers.
+  bool _monthHasGap(DateTime? ys, DateTime? ye) {
+    if (ys == null || ye == null) return false;
+    final last = DateTime(_month.year, _month.month + 1, 0);
+    for (var d = DateTime(_month.year, _month.month); !d.isAfter(last); d = DateTime(d.year, d.month, d.day + 1)) {
+      if (!d.isBefore(ys) && !d.isAfter(ye) && _termOf(d) == null) return true;
+    }
+    return false;
+  }
+
+  Widget _gapNote() => Container(
+        key: const ValueKey('cal-term-gap'),
+        margin: EdgeInsets.only(top: 8.h),
+        padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 7.h),
+        decoration: BoxDecoration(
+          color: AppColors.goldSoft,
+          borderRadius: BorderRadius.circular(AppUI.controlRadius),
+          border: Border.all(color: AppColors.goldLine),
+        ),
+        child: Row(children: [
+          const Icon(Icons.info_outline, size: 15, color: AppColors.goldInk),
+          SizedBox(width: 8.w),
+          Expanded(
+            child: Text('Greyed days are outside the terms and cannot be changed: add the term in Year & Terms.',
+                style: AppUI.body.copyWith(fontSize: 12.5.sp, color: AppColors.goldInk)),
+          ),
+        ]),
+      );
+
   /// The colour key, under the calendar.
   Widget _legend() => Wrap(spacing: 14.w, runSpacing: 6.h, children: [
         for (final k in _kinds)
@@ -1586,63 +1900,12 @@ class _CalendarTabState extends State<_CalendarTab> {
           ]),
       ]);
 
-  /// "‹ November 2026 ›  Today"
-  Widget _monthBar(DateTime today) {
-    final atToday = _month.year == today.year && _month.month == today.month;
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      IconButton(
-          tooltip: 'Previous month',
-          visualDensity: VisualDensity.compact,
-          onPressed: () => setState(() => _month = DateTime(_month.year, _month.month - 1)),
-          icon: const Icon(Icons.chevron_left, color: AppColors.ink2)),
-      // a fixed width, so the arrows stay put; a long month shrinks to fit
-      SizedBox(
-        width: 160.w,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('${_kMonthsLong[_month.month - 1]} ${_month.year}',
-              key: const ValueKey('cal-month'), maxLines: 1, style: AppUI.cardTitle.copyWith(fontSize: 17.sp)),
-        ),
-      ),
-      IconButton(
-          tooltip: 'Next month',
-          visualDensity: VisualDensity.compact,
-          onPressed: () => setState(() => _month = DateTime(_month.year, _month.month + 1)),
-          icon: const Icon(Icons.chevron_right, color: AppColors.ink2)),
-      SizedBox(width: 6.w),
-      OutlinedButton(
-          key: const ValueKey('cal-today'),
-          style: AppUI.secondary(context),
-          onPressed: atToday ? null : () => setState(() => _month = DateTime(today.year, today.month)),
-          child: const Text('Today')),
-    ]);
-  }
-
-  /// "20½ working days · 1 holiday · 5 weekly offs" of the month's term days.
-  Widget _summary(DateTime? ys, DateTime? ye) {
-    final (work, hol, off) = _monthCounts(ys, ye);
-    TextSpan n(String v) => TextSpan(text: v, style: AppUI.label.copyWith(fontSize: 13.sp));
-    TextSpan w(String v) => TextSpan(text: v, style: AppUI.muted);
-    return Text.rich(
-      key: const ValueKey('cal-summary'),
-      TextSpan(children: [
-        n(_half(work)), w(work == 1 ? ' working day' : ' working days'), w('  ·  '),
-        n('$hol'), w(hol == 1 ? ' holiday' : ' holidays'), w('  ·  '),
-        n('$off'), w(off == 1 ? ' weekly off' : ' weekly offs'),
-      ]),
-      textAlign: TextAlign.right,
-    );
-  }
-
   /// The month: one row per week, always fitting the card (no scrolling).
-  Widget _grid(DateTime today) {
+  Widget _grid(DateTime today, DateTime? ys, DateTime? ye) {
     final first = DateTime(_month.year, _month.month);
     final days = DateTime(_month.year, _month.month + 1, 0).day;
     final lead = first.weekday - 1;
     final weeks = ((lead + days) / 7).ceil();
-    final y = _year;
-    final ys = attParse(y?['start_date']);
-    final ye = attParse(y?['end_date']);
     return Column(children: [
       Row(children: [
         for (var i = 0; i < 7; i++)
@@ -1675,11 +1938,14 @@ class _CalendarTabState extends State<_CalendarTab> {
 
   Widget _cell(int d, DateTime? ys, DateTime? ye, DateTime today) {
     final date = DateTime(_month.year, _month.month, d);
-    // a term day shows what it is; only one not over can be changed (user,
-    // 2026-11-25); a day that is over is faded
+    final term = _term;
+    // the picked term's days show in full; only one not over can be changed
+    // (user, 2026-11-25); another term's days are faded, a tap shows that term
     final inTerm = _inTerm(date, ys, ye);
-    final open = inTerm && !date.isBefore(today);
-    final past = inTerm && !open;
+    final mine = inTerm && term != null && _covers(term, date);
+    final other = inTerm && !mine ? _termOf(date) : null;
+    final open = mine && !date.isBefore(today);
+    final past = mine && !open;
     final (type, c) = _look(date);
     final r = _row(date);
     final divs = _divRows(date);
@@ -1687,68 +1953,128 @@ class _CalendarTabState extends State<_CalendarTab> {
     final off = type == 'WEEKEND';
     final special = inTerm && type != 'WORKING';
     final remarks = attText(r?['remarks']);
-    return Padding(
+    final cell = Padding(
       padding: EdgeInsets.all(3.w),
       child: InkWell(
         key: ValueKey('cal-day-$d'),
         borderRadius: BorderRadius.circular(10.r),
-        onTap: open ? () => _editDay(date) : null,
+        onTap: open ? () => _editDay(date) : (other != null ? () => _pickTerm(other, month: _month) : null),
         child: Opacity(
-          opacity: past ? 0.55 : 1,
+          opacity: other != null ? 0.4 : (past ? 0.55 : 1),
           child: Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: !inTerm ? AppColors.paper : (off ? AppColors.sunken : (special ? c.withValues(alpha: 0.08) : AppColors.card)),
-            borderRadius: BorderRadius.circular(10.r),
-            border: Border.all(
-                color: isToday ? AppColors.primary : (special && !off ? c.withValues(alpha: 0.35) : AppColors.line), width: isToday ? 1.5 : 1),
-          ),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            // a holiday, half day, exam or event: its colour down the left edge
-            if (special && !off) Container(width: 3, color: c),
-            Expanded(
-              // a short cell shows what fits; nothing overflows
-              child: ClipRect(
-                child: OverflowBox(
-                  alignment: Alignment.topLeft,
-                  maxHeight: double.infinity,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(7.w, 5.h, 6.w, 4.h),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                      Row(children: [
-                        Container(
-                          width: 24.w,
-                          height: 24.w,
-                          alignment: isToday ? Alignment.center : Alignment.centerLeft,
-                          decoration: isToday ? const BoxDecoration(color: AppColors.primary, shape: BoxShape.circle) : null,
-                          child: Text('$d',
-                              style: TextStyle(
-                                  fontSize: 13.sp,
-                                  fontWeight: FontWeight.w800,
-                                  color: isToday ? AppColors.onPrimary : (inTerm ? AppColors.ink : AppColors.faint))),
-                        ),
-                        const Spacer(),
-                        if (inTerm && divs.isNotEmpty)
-                          Tooltip(
-                            message: [for (final x in divs) '${attText(x['divname'])}: ${_typeText(attText(x['day_type']), x)}'].join('\n'),
-                            child: Text('+${divs.length} div', style: TextStyle(fontSize: 9.5.sp, fontWeight: FontWeight.w700, color: AppColors.teal)),
-                          ),
-                      ]),
-                      if (special)
-                        Text(_typeText(type, r),
-                            maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5.sp, fontWeight: FontWeight.w700, color: c)),
-                      if (inTerm && remarks.isNotEmpty)
-                        Text(remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.sp, color: AppColors.ink2)),
-                    ]),
-                  ),
-                ),
-              ),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: !inTerm ? AppColors.paper : (off ? AppColors.sunken : (special ? c.withValues(alpha: 0.08) : AppColors.card)),
+              borderRadius: BorderRadius.circular(10.r),
+              border: Border.all(
+                  color: isToday ? AppColors.primary : (special && !off ? c.withValues(alpha: 0.35) : AppColors.line), width: isToday ? 1.5 : 1),
             ),
-          ]),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              // a holiday, half day, exam or event: its colour down the left edge
+              if (special && !off) Container(width: 3, color: c),
+              Expanded(
+                // a short cell shows the lines that fit whole; nothing overflows
+                child: LayoutBuilder(builder: (context, box) {
+                  final lines = ((box.maxHeight - 9.h - 24.w) / (13.5.sp)).floor();
+                  return ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    maxHeight: double.infinity,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(7.w, 5.h, 6.w, 4.h),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                        Row(children: [
+                          Container(
+                            width: 24.w,
+                            height: 24.w,
+                            alignment: isToday ? Alignment.center : Alignment.centerLeft,
+                            decoration: isToday ? const BoxDecoration(color: AppColors.primary, shape: BoxShape.circle) : null,
+                            child: Text('$d',
+                                style: TextStyle(
+                                    fontSize: 13.sp,
+                                    fontWeight: FontWeight.w800,
+                                    color: isToday ? AppColors.onPrimary : (inTerm ? AppColors.ink : AppColors.faint))),
+                          ),
+                          const Spacer(),
+                          if (inTerm && divs.isNotEmpty)
+                            Tooltip(
+                              message: [for (final x in divs) '${attText(x['divname'])}: ${_typeText(attText(x['day_type']), x)}'].join('\n'),
+                              child: Text('+${divs.length} div', style: TextStyle(fontSize: 9.5.sp, fontWeight: FontWeight.w700, color: AppColors.teal)),
+                            ),
+                        ]),
+                        if (special)
+                          Text(_typeText(type, r),
+                              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5.sp, fontWeight: FontWeight.w700, color: c)),
+                        if (inTerm && remarks.isNotEmpty && lines >= (special ? 2 : 1))
+                          Text(remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.sp, color: AppColors.ink2)),
+                      ]),
+                    ),
+                  ),
+                  );
+                }),
+              ),
+            ]),
           ),
         ),
       ),
     );
+    return other == null ? cell : Tooltip(message: '${attText(other['term_name'])}: tap to show that term', child: cell);
+  }
+
+  // ── the term at a glance + Holidays & Special Days ─────────────────────
+  /// The picked term's days by kind (weekly offs, holidays ... as tiles).
+  Widget _termStats(Map<String, dynamic> t) {
+    final s = attParse(t['start_date']), e = attParse(t['end_date']);
+    if (s == null || e == null) return const SizedBox.shrink();
+    final c = _counts(t, s, e);
+    final gap = 8.w;
+    Widget stat(String k, String value, String label) {
+      final tint = k == 'WORKING' ? AppColors.primary : attDayColor(k);
+      return Expanded(
+        child: Container(
+          key: ValueKey('cal-stat-$k'),
+          padding: EdgeInsets.fromLTRB(10.w, 8.h, 8.w, 8.h),
+          decoration: BoxDecoration(
+            color: k == 'WORKING' ? AppColors.primaryTint : (k == 'WEEKEND' ? AppColors.sunken : tint.withValues(alpha: 0.06)),
+            borderRadius: BorderRadius.circular(10.r),
+            border: Border.all(color: k == 'WORKING' ? AppColors.primaryLine : (k == 'WEEKEND' ? AppColors.line : tint.withValues(alpha: 0.25))),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value, maxLines: 1, style: AppFonts.figure(size: 20.sp, height: 1.1, color: k == 'WEEKEND' ? AppColors.ink2 : tint)),
+            ),
+            SizedBox(height: 3.h),
+            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted.copyWith(fontSize: 11.5.sp, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      );
+    }
+
+    final total = e.difference(s).inDays + 1;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+      Row(children: [
+        Expanded(child: Text('${_termName(t, _multi).toUpperCase()} AT A GLANCE', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.caps)),
+        Text('$total days', style: AppUI.muted.copyWith(fontSize: 12.sp)),
+      ]),
+      SizedBox(height: 8.h),
+      Row(children: [
+        stat('WORKING', _half(c.work), 'Working days'),
+        SizedBox(width: gap),
+        stat('HOLIDAY', '${c.holiday}', c.holiday == 1 ? 'Holiday' : 'Holidays'),
+        SizedBox(width: gap),
+        stat('HALF_DAY', '${c.half}', c.half == 1 ? 'Half day' : 'Half days'),
+      ]),
+      SizedBox(height: gap),
+      Row(children: [
+        stat('EXAM', '${c.exam}', c.exam == 1 ? 'Exam day' : 'Exam days'),
+        SizedBox(width: gap),
+        stat('EVENT', '${c.event}', c.event == 1 ? 'Event day' : 'Event days'),
+        SizedBox(width: gap),
+        stat('WEEKEND', '${c.off}', c.off == 1 ? 'Weekly off' : 'Weekly offs'),
+      ]),
+    ]);
   }
 
   /// The Holidays & Special Days list, month by month.
@@ -1786,45 +2112,45 @@ class _CalendarTabState extends State<_CalendarTab> {
       child: Opacity(
         opacity: past ? 0.55 : 1,
         child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 6.h),
-        child: Row(children: [
-          Container(
-            width: 46.w,
-            height: 46.w,
-            decoration: BoxDecoration(
-              color: c.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(10.r),
-              border: Border.all(color: c.withValues(alpha: 0.35)),
+          padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 6.h),
+          child: Row(children: [
+            Container(
+              width: 46.w,
+              height: 46.w,
+              decoration: BoxDecoration(
+                color: c.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10.r),
+                border: Border.all(color: c.withValues(alpha: 0.35)),
+              ),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text('${d.day}', style: TextStyle(fontSize: 16.sp, fontWeight: FontWeight.w800, color: c, height: 1.1)),
+                Text(kAttWeekdays[d.weekday - 1].toUpperCase(), style: TextStyle(fontSize: 9.sp, fontWeight: FontWeight.w700, color: c)),
+              ]),
             ),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text('${d.day}', style: TextStyle(fontSize: 16.sp, fontWeight: FontWeight.w800, color: c, height: 1.1)),
-              Text(kAttWeekdays[d.weekday - 1].toUpperCase(), style: TextStyle(fontSize: 9.sp, fontWeight: FontWeight.w700, color: c)),
-            ]),
-          ),
-          SizedBox(width: 12.w),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(_typeText(type, r), style: AppUI.label.copyWith(color: c)),
-              if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted),
-            ]),
-          ),
-          if (past)
-            Padding(padding: EdgeInsets.symmetric(horizontal: 10.w), child: Text('Over', style: AppUI.muted.copyWith(fontSize: 11.sp)))
-          else
-            IconButton(
-              key: ValueKey('cal-list-clear-${attInt(r['calendar_day_id'])}'),
-              tooltip: 'Back to normal',
-              icon: const Icon(Icons.close, size: 16, color: AppColors.ink3),
-              onPressed: () async {
-                try {
-                  await AttendanceService.deleteCalendarDay(attInt(r['calendar_day_id']));
-                  await _load();
-                } catch (e) {
-                  if (mounted) attError(context, e);
-                }
-              },
+            SizedBox(width: 12.w),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(_typeText(type, r), style: AppUI.label.copyWith(color: c)),
+                if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.muted),
+              ]),
             ),
-        ]),
+            if (past)
+              Padding(padding: EdgeInsets.symmetric(horizontal: 10.w), child: Text('Over', style: AppUI.muted.copyWith(fontSize: 11.sp)))
+            else
+              IconButton(
+                key: ValueKey('cal-list-clear-${attInt(r['calendar_day_id'])}'),
+                tooltip: 'Back to normal',
+                icon: const Icon(Icons.close, size: 16, color: AppColors.ink3),
+                onPressed: () async {
+                  try {
+                    await AttendanceService.deleteCalendarDay(attInt(r['calendar_day_id']));
+                    await _load();
+                  } catch (e) {
+                    if (mounted) attError(context, e);
+                  }
+                },
+              ),
+          ]),
         ),
       ),
     );
@@ -1832,61 +2158,69 @@ class _CalendarTabState extends State<_CalendarTab> {
 
   @override
   Widget build(BuildContext context) {
-    final years = _streamYears(widget.l);
+    final years = _years;
     if (years.isEmpty) {
       return Container(
           decoration: AppUI.card(),
           child: AppUI.empty(title: 'Add a stream first', why: 'Year & Terms: add the board with this year\'s dates.', icon: 'calendar-2'));
     }
-    final today = DateUtils.dateOnly(attParse(widget.l['today']) ?? DateTime.now());
+    final today = _today;
+    final term = _term;
     final y = _year;
     final ys = attParse(y?['start_date']);
     final ye = attParse(y?['end_date']);
-    final special = [
-      for (final r in _days)
-        if (attText(r['day_type']) != 'WEEKEND') r,
-    ];
+    final multi = _multi;
+    final nTerms = _terms.length;
+    final special = term == null
+        ? <Map<String, dynamic>>[]
+        : [
+            for (final r in _days)
+              if (attText(r['day_type']) != 'WEEKEND' && _covers(term, attParse(r['cal_date']) ?? DateTime(0))) r,
+          ];
+    final termName = term == null ? '' : _termName(term, multi);
     return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Expanded(
         flex: 7,
         child: AttCard(
           icon: 'calendar-2',
           title: 'Calendar',
-          subtitle: ys == null || ye == null ? null : '${attText(y?['stream_code'])} year: ${attDate(ys)} to ${attDate(ye)}',
+          subtitle: ys == null || ye == null
+              ? null
+              : '${multi ? '${attText(y?['stream_code'])} year' : 'This year'}: ${attDate(ys)} to ${attDate(ye)}  ·  ${nTerms == 1 ? '1 term' : '$nTerms terms'}',
           trailing: [
-            SizedBox(
-              width: 130.w,
-              child:
-                  _drop<int>(context, value: _ay, items: [for (final y in years) (attInt(y['academic_year_id']), attText(y['stream_code']))], onChanged: (v) {
-                setState(() => _ay = v);
-                _load();
-              }),
-            ),
             // the weekly offs are marked inside the terms only
-            OutlinedButton(
+            OutlinedButton.icon(
                 key: const ValueKey('att-weekly-offs'),
                 style: AppUI.secondary(context),
                 onPressed: _terms.isEmpty ? null : _weeklyOffs,
-                child: const Text('Weekly Offs')),
+                icon: const Icon(Icons.event_repeat, size: 16),
+                label: const Text('Weekly Offs')),
           ],
-          padding: EdgeInsets.fromLTRB(12.w, 8.h, 12.w, 10.h),
-          child: _loading
-              ? const AppLoading()
+          padding: EdgeInsets.fromLTRB(14.w, 12.h, 14.w, 10.h),
+          child: term == null
+              ? AppUI.empty(title: 'No terms yet', why: "Add the terms in Year & Terms first: the calendar opens for the terms' dates.", icon: 'calendar-2')
               : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Row(children: [
-                    _monthBar(today),
-                    SizedBox(width: 12.w),
-                    Expanded(child: Align(alignment: Alignment.centerRight, child: _summary(ys, ye))),
-                  ]),
-                  SizedBox(height: 8.h),
-                  _termLine(ys, ye),
-                  Expanded(child: _grid(today)),
-                  SizedBox(height: 8.h),
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Expanded(child: _legend()),
-                    SizedBox(width: 12.w),
-                    Text('Tap a day to change it; a day that is over cannot be changed', style: AppUI.muted.copyWith(fontSize: 12.sp)),
-                  ]),
+                  _termTabs(),
+                  SizedBox(height: 12.h),
+                  if (_loading)
+                    const Expanded(child: AppLoading())
+                  else ...[
+                    _monthRow(term, today),
+                    SizedBox(height: 10.h),
+                    Expanded(child: _grid(today, ys, ye)),
+                    if (_monthHasGap(ys, ye)) _gapNote(),
+                    SizedBox(height: 8.h),
+                    LayoutBuilder(
+                      builder: (context, c) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Expanded(child: _legend()),
+                        // a narrow window: the key alone (past days show faded)
+                        if (c.maxWidth >= 860) ...[
+                          SizedBox(width: 12.w),
+                          Text('Tap a day to change it; a day that is over cannot be changed', style: AppUI.muted.copyWith(fontSize: 12.sp)),
+                        ],
+                      ]),
+                    ),
+                  ],
                 ]),
         ),
       ),
@@ -1896,8 +2230,20 @@ class _CalendarTabState extends State<_CalendarTab> {
         child: AttCard(
           icon: 'calendar-remove',
           title: 'Holidays & Special Days',
-          subtitle: '${special.length} this year (weekly offs not listed)',
-          child: special.isEmpty ? AppUI.empty(title: 'None yet', why: 'Tap a day on the calendar.', icon: 'calendar-remove') : _specialList(special),
+          subtitle: term == null ? 'Weekly offs are not listed' : '$termName · ${special.length == 1 ? '1 day' : '${special.length} days'} (weekly offs not listed)',
+          child: term == null
+              ? AppUI.empty(title: 'None yet', why: 'Add the terms in Year & Terms, then tap a day on the calendar.', icon: 'calendar-remove')
+              : _loading
+                  ? const AppLoading()
+                  : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      Padding(padding: EdgeInsets.fromLTRB(16.w, 12.h, 16.w, 12.h), child: _termStats(term)),
+                      const Divider(height: 1, color: AppColors.divider),
+                      Expanded(
+                        child: special.isEmpty
+                            ? AppUI.empty(title: 'None yet', why: 'Tap a day of $termName on the calendar.', icon: 'calendar-remove')
+                            : _specialList(special),
+                      ),
+                    ]),
         ),
       ),
     ]);

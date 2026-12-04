@@ -46,6 +46,8 @@ void main() {
   late List<String> dayLoads;
   late List<String> exceptionLoads;
   late List<Object> exceptionsSaved;
+  // the alerts acknowledged: [date, event id]
+  late List<Object> acked;
   String? replaceRefused;
   var canMark = true;
   final riders = {
@@ -80,6 +82,7 @@ void main() {
     dayLoads = [];
     exceptionLoads = [];
     exceptionsSaved = [];
+    acked = [];
     await t.binding.setSurfaceSize(const Size(1920, 1080));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(ScreenUtilInit(
@@ -112,6 +115,7 @@ void main() {
                 return {'saved': rows.length, 'riders': 1};
               },
               removeException: (_, __) async => 0,
+              ackAlert: (d, id) async => acked.add([d, id]),
               loadVehicles: () async => vehicles,
               loadStaff: () async => staff,
               makeTrips: (d) async {
@@ -208,7 +212,7 @@ void main() {
     ]);
   });
 
-  testWidgets('a trip is cancelled with its reason; without one it stays', (t) async {
+  testWidgets('a trip is cancelled with its reason from the list and what happened; without them it stays', (t) async {
     await open(t);
     await choose(t, 'dt-status-31-', 'Cancelled');
     expect(find.text('Cancel trip KLM-A?'), findsOneWidget);
@@ -219,13 +223,48 @@ void main() {
     await choose(t, 'dt-status-31-', 'Cancelled');
     await t.enterText(find.byKey(const ValueKey('dt-reason')), 'Bus breakdown');
     await t.pump();
-    await t.tap(find.text('Cancel Trip'));
+    final cancel = find.widgetWithText(ElevatedButton, 'Cancel Trip');
+    expect(t.widget<ElevatedButton>(cancel).onPressed, isNull, reason: 'the reason from the list too');
+    await choose(t, 'dt-reason-code', 'Breakdown');
+    await t.tap(cancel);
     await t.pumpAndSettle();
-    expect(find.text('Bus breakdown'), findsOneWidget, reason: 'the reason under the status');
+    expect(find.text('Breakdown · Bus breakdown'), findsOneWidget, reason: 'the reason under the status');
     await t.tap(find.text('Save 1 Change'));
     await t.pumpAndSettle();
     expect(sent, [
-      {'trip_id': 31, 'updated_at': 'u31', 'status': 'CANCELLED', 'cancel_reason': 'Bus breakdown'},
+      {'trip_id': 31, 'updated_at': 'u31', 'status': 'CANCELLED', 'cancel_reason': 'Bus breakdown', 'status_reason_code': 'BREAKDOWN'},
+    ]);
+  });
+
+  testWidgets("the crew app's urgent alerts: over the table and on the trip, until acknowledged", (t) async {
+    final running = {
+      ...trip(31, 'KLM-A', 7, 'VAN-02', 2, 'IN_PROGRESS', const []),
+      'actual_start_at': '2026-11-25T01:32:00+00:00',
+      'start_odometer_km': 1002,
+      'alerts': [
+        {'event_id': 501, 'event_type': 'SOS', 'severity': 'CRITICAL', 'event_at': '2026-11-25T01:45:00+00:00',
+         'remarks': 'Child unwell', 'raised_by': 'KANNAN', 'latitude': 13.07, 'longitude': 80.26},
+      ],
+    };
+    final stopped = {
+      ...trip(32, 'KLM-B', 8, 'BUS-40', 40, 'ABORTED', const []),
+      'status_reason_code': 'BREAKDOWN',
+      'cancel_reason': 'Engine stopped',
+    };
+    await open(t, data: {'trip_date': '2026-11-25', 'trips': [running, stopped]});
+    expect(find.byKey(const ValueKey('dt-alert-banner')), findsOneWidget);
+    expect(find.textContaining('SOS from VAN-02 (KLM-A) at'), findsOneWidget);
+    expect(find.textContaining('KANNAN: Child unwell'), findsOneWidget);
+    expect(find.textContaining('· 1,002 km'), findsOneWidget, reason: 'since when it runs, and its start reading');
+    expect(find.text('Breakdown · Engine stopped'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('dt-alerts-31')));
+    await t.pumpAndSettle();
+    expect(find.text('At 13.07, 80.26'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('dt-ack-501')));
+    await t.pumpAndSettle();
+    expect(acked, [
+      ['2026-11-25', 501],
     ]);
   });
 
@@ -415,6 +454,50 @@ void main() {
       ],
       <Map<String, dynamic>>[],
     ]);
+  });
+
+  testWidgets("Riders of a drop the crew app marked: on the bus, back at school, the handover, a child not enrolled", (t) async {
+    canMark = true;
+    moreStudents = [
+      {'trip_student_id': 303, 'enrollment_id': 14, 'stuadmno': 'ADM5', 'stuname': 'FARHAN', 'stuclass': 'UKG B', 'stop_name': 'Mill Gate',
+       'status': 'BOARDED', 'mark_method': 'MANUAL', 'marked_by_crew': 'SELVI'},
+      {'trip_student_id': 301, 'enrollment_id': 12, 'stuadmno': 'ADM3', 'stuname': 'CHITRA', 'stuclass': 'UKG B', 'stop_name': 'Mill Gate',
+       'status': 'RETURNED_TO_SCHOOL', 'mark_method': 'MANUAL', 'marked_by_crew': 'SELVI'},
+      {'trip_student_id': 302, 'enrollment_id': 13, 'stuadmno': 'ADM4', 'stuname': 'ELAN', 'stuclass': 'UKG B', 'stop_name': 'Mill Gate',
+       'status': 'ALIGHTED', 'mark_method': 'MANUAL', 'marked_by_crew': 'SELVI', 'handed_over_to': 'Kumar', 'handover_relation': 'FATHER'},
+      {'trip_student_id': 300, 'enrollment_id': null, 'stuadmno': 'ADM9', 'stuname': 'DEVI', 'stuclass': 'II C', 'stop_name': 'Mill Gate',
+       'status': 'EXPECTED', 'is_extra': true, 'rider_type': 'NON_ENROLLED', 'extra_reason': 'PARENT_REQUEST'},
+    ];
+    final drop = {...trip(34, 'KLM-D', 7, 'VAN-02', 2, 'SCHEDULED', const []), 'direction': 'DROP'};
+    await open(t, data: {'trip_date': '2026-11-25', 'trips': [drop]});
+    await t.tap(find.byKey(const ValueKey('dt-riders-34')));
+    await t.pumpAndSettle();
+    Future<void> scrollTo(String key) => t.scrollUntilVisible(find.byKey(ValueKey(key)), 60,
+        scrollable: find.descendant(of: find.byKey(const ValueKey('dt-list-students')), matching: find.byType(Scrollable)).first);
+
+    // FARHAN boarded at school: on the bus, not dropped (no choice made yet)
+    expect(find.byKey(const ValueKey('dt-onbus-s14')), findsOneWidget);
+    expect(chosen(t, 'dt-board-s14-PRESENT'), isFalse);
+    expect(find.byKey(const ValueKey('dt-returned-s12')), findsOneWidget);
+    await scrollTo('dt-rider-s13');
+    expect(find.text('UKG B · Handed to Kumar (Father) · Marked by SELVI (crew app)'), findsOneWidget);
+    expect(chosen(t, 'dt-board-s13-PRESENT'), isTrue, reason: 'got off at the stop: Dropped');
+    // DEVI, not enrolled for the bus, added by the crew: named by her place on the trip
+    await scrollTo('dt-board-n300-PRESENT');
+    expect(find.text('NOT ENROLLED'), findsOneWidget, reason: 'the chip says it in capitals');
+    await t.tap(find.byKey(const ValueKey('dt-board-n300-PRESENT')));
+    await t.pump();
+    await t.tap(find.text('Save 1'));
+    await t.pumpAndSettle();
+    expect(boarded, [
+      '2026-11-24',
+      34,
+      [
+        {'trip_student_id': 300, 'status': 'PRESENT'},
+      ],
+      <Map<String, dynamic>>[],
+    ]);
+    moreStudents = [];
   });
 
   testWidgets('Riders of a trip that cannot be marked are shown only', (t) async {

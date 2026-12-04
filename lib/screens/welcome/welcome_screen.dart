@@ -10,6 +10,7 @@ import '../../utils/app_routes.dart';
 import '../../utils/auth_provider.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/friendly_error.dart';
+import '../../widgets/ask_office_dialog.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 
@@ -146,7 +147,11 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
       if (resp.status >= 400) {
         setState(() {
           _fpLoading = false;
-          _fpError = data is Map ? (data['error']?.toString() ?? 'Server error (${resp.status})') : 'Server error (${resp.status})';
+          _fpError = isMissingEdgeFunction(null, status: resp.status)
+              ? kResetNotSetUp
+              : data is Map
+                  ? (data['error']?.toString() ?? 'Server error (${resp.status})')
+                  : 'Server error (${resp.status})';
         });
         return;
       }
@@ -165,7 +170,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     } catch (e) {
       setState(() {
         _fpLoading = false;
-        _fpError = friendlyError(e);
+        _fpError = isMissingEdgeFunction(e) ? kResetNotSetUp : friendlyError(e);
       });
     }
   }

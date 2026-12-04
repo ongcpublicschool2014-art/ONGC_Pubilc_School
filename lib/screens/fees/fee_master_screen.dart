@@ -641,13 +641,14 @@ class _FeeGroupPanelState extends State<_FeeGroupPanel> with AutomaticKeepAliveC
                 ]),
                 // Add one on the spot, or open every account in full (edit,
                 // delete, merchant keys) -- Payment Gateways no longer has them.
-                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                // A Wrap: on a narrow card "Manage bank accounts" drops under
+                // "New" instead of overflowing (user screenshot, 2026-12-03).
+                Wrap(alignment: WrapAlignment.end, spacing: 4.w, children: [
                   TextButton.icon(
                     onPressed: _saving ? null : _newBank,
                     icon: const Icon(Icons.add, size: 16),
                     label: const Text('New'),
                   ),
-                  SizedBox(width: 4.w),
                   TextButton.icon(
                     onPressed: _saving ? null : _manageBanks,
                     icon: const Icon(Icons.account_balance_outlined, size: 16),

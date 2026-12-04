@@ -8,8 +8,10 @@ import 'package:school_admin/screens/attendance/attendance_setup_screen.dart';
 import 'package:school_admin/screens/attendance/leave_outpass_screen.dart';
 import 'package:school_admin/services/attendance_service.dart';
 import 'package:school_admin/utils/app_menu.dart';
+import 'package:school_admin/utils/app_text.dart';
 import 'package:school_admin/utils/module_control.dart';
 import 'package:school_admin/utils/school_terms.dart';
+import 'package:school_admin/widgets/app_fit_text.dart';
 
 /// The ATTENDANCE screens (2026-11-24) against answers shaped like the
 /// att_* functions' (school_attendance_api.sql, checked on the test database).
@@ -33,8 +35,8 @@ void main() {
           {'stream_id': 1, 'stream_code': 'CBSE', 'stream_name': 'CBSE', 'is_active': true, 'academic_year_id': 1, 'start_date': '2026-06-01', 'end_date': '2027-05-31', 'status': 'OPEN'},
         ],
         'terms': [
-          {'term_id': 1, 'academic_year_id': 1, 'sem_id': 1, 'term_name': 'Term I', 'term_seq': 1, 'start_date': '2026-06-01', 'end_date': '2026-09-30', 'sheets': 0},
-          {'term_id': 2, 'academic_year_id': 1, 'term_name': 'Term II', 'term_seq': 2, 'start_date': '2026-10-01', 'end_date': '2027-01-31', 'sheets': 3},
+          {'term_id': 1, 'academic_year_id': 1, 'sem_id': 1, 'term_name': 'Term I', 'term_seq': 1, 'start_date': '2026-06-01', 'end_date': '2026-09-30', 'sheets': 0, 'calendar_days': 103.5},
+          {'term_id': 2, 'academic_year_id': 1, 'term_name': 'Term II', 'term_seq': 2, 'start_date': '2026-10-01', 'end_date': '2027-01-31', 'sheets': 3, 'planned_working_days': 90.0, 'calendar_days': 88.0},
         ],
         // the Term master (Fee Master -> Term)
         'semesters': [
@@ -288,6 +290,26 @@ void main() {
       expect(find.descendant(of: find.byKey(const ValueKey('term-2')), matching: find.byTooltip('Remove')), findsNothing);
     });
 
+    // user, 2026-12-02: "planned days shows empty"
+    testWidgets('Year & Terms: Planned days is the published number, else the Calendar count', (t) async {
+      await show(t, const AttendanceSetupScreen(), setupRpc);
+      expect(t.takeException(), isNull);
+      final t1 = find.byKey(const ValueKey('term-1'));
+      final t2 = find.byKey(const ValueKey('term-2'));
+      // nothing typed for Term I: the Calendar's count, marked as such
+      expect(find.descendant(of: t1, matching: find.textContaining('103.5', findRichText: true)), findsOneWidget);
+      expect(find.descendant(of: t1, matching: find.textContaining('from Calendar', findRichText: true)), findsOneWidget);
+      expect(find.descendant(of: t1, matching: find.text('-')), findsNothing);
+      // Term II has a published number: that one, the count on hover
+      expect(find.descendant(of: t2, matching: find.text('90')), findsOneWidget);
+      expect(find.descendant(of: t2, matching: find.textContaining('from Calendar', findRichText: true)), findsNothing);
+      expect(find.byTooltip('As published. The Calendar counts 88.'), findsOneWidget);
+      // Edit Term says what the Calendar counts
+      await t.tap(find.descendant(of: t1, matching: find.byTooltip('Edit')));
+      await t.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is AppFitText && w.text == 'Optional -- the Calendar counts 103.5'), findsOneWidget);
+    });
+
     // user, 2026-11-27: "term can be creatable not use academic term"
     testWidgets('Add Term: typed, not picked; starts on the part of the year no term covers', (t) async {
       final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
@@ -539,19 +561,76 @@ void main() {
       expect(colours.length, 3, reason: 'three kinds, three colours');
     });
 
-    // user, 2026-11-25: "include term on calender", then "remove term inside
-    // calender if term not created calender cannot be edit"
-    testWidgets("the calendar lists the month's terms, not on every day", (t) async {
-      await show(t, const AttendanceSetupScreen(), setupRpc);
+    // user, 2026-12-01: "remove stream selection and add term selection and
+    // redesign": the terms as tabs (no stream dropdown), today's picked
+    testWidgets("the calendar: term tabs, today's term picked, no stream dropdown", (t) async {
+      final calls = await show(t, const AttendanceSetupScreen(), setupRpc);
       await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
-      expect(find.byKey(const ValueKey('cal-term-2')), findsOneWidget, reason: 'November is in Term II');
+      expect(find.byKey(const ValueKey('cal-term-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('cal-term-2')), findsOneWidget);
       expect(find.text('01-Oct-2026 to 31-Jan-2027'), findsOneWidget);
-      expect(find.byKey(const ValueKey('cal-term-1')), findsNothing, reason: 'Term I ended in September');
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-term-2')), matching: find.text('NOW')), findsOneWidget, reason: 'today is in Term II');
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-term-1')), matching: find.text('OVER')), findsOneWidget);
+      expect(find.text('CBSE'), findsNothing, reason: 'no stream dropdown');
+      // Term II runs October to January: one button a month
+      for (final m in ['2026-10', '2026-11', '2026-12', '2027-1']) {
+        expect(find.byKey(ValueKey('cal-mon-$m')), findsOneWidget);
+      }
+      expect(find.byKey(const ValueKey('cal-mon-2026-9')), findsNothing);
       expect(find.descendant(of: find.byKey(const ValueKey('cal-day-18')), matching: find.text('Term II')), findsNothing,
           reason: 'no term inside the day boxes');
       expect(find.byKey(const ValueKey('cal-term-gap')), findsNothing);
+      // the term at a glance: Oct-Jan, the 14 Nov holiday, the 21 Nov half day
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-stat-HOLIDAY')), matching: find.text('2')), findsOneWidget,
+          reason: '14-Nov and 25-Dec');
+      expect(find.descendant(of: find.byKey(const ValueKey('cal-stat-HALF_DAY')), matching: find.text('1')), findsOneWidget);
+      // Term I: opens on its first month, its own (empty) list, no reload (same stream year)
+      final loads = calls.where((c) => c.$1 == 'att_calendar_list').length;
+      await t.tap(find.byKey(const ValueKey('cal-term-1')));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'June 2026');
+      expect(find.byKey(const ValueKey('cal-list-1')), findsNothing, reason: 'the list follows the term');
+      expect(t.widget<InkWell>(find.byKey(const ValueKey('cal-day-15'))).onTap, isNull, reason: 'Term I is over');
+      expect(calls.where((c) => c.$1 == 'att_calendar_list').length, loads);
+      // Today brings Term II and November back
+      await t.tap(find.byKey(const ValueKey('cal-today')));
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'November 2026');
+      expect(find.byKey(const ValueKey('cal-list-1')), findsOneWidget);
+    });
+
+    testWidgets("the calendar: another term's day is faded, a tap shows that term", (t) async {
+      Future<dynamic> rpc(String fn, Map<String, dynamic> p) async {
+        if (fn != 'att_lookups') return setupRpc(fn, p);
+        final l = lookups();
+        // Term II ends on 26 November, Term III starts the next day
+        l['terms'] = [
+          for (final x in (l['terms'] as List).cast<Map<String, dynamic>>())
+            x['term_id'] == 2 ? {...x, 'end_date': '2026-11-26'} : x,
+          {'term_id': 3, 'academic_year_id': 1, 'term_name': 'Term III', 'term_seq': 3, 'start_date': '2026-11-27', 'end_date': '2027-05-31', 'sheets': 0},
+        ];
+        return l;
+      }
+
+      await show(t, const AttendanceSetupScreen(), rpc);
+      await t.tap(find.byKey(const ValueKey('att-setup-tab-3')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const ValueKey('cal-term-gap')), findsNothing, reason: 'every day has a term');
+      expect(find.byKey(const ValueKey('cal-list-3')), findsNothing, reason: '25-Dec is in Term III');
+      await t.tap(find.byKey(const ValueKey('cal-day-28')));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing, reason: 'a tap on another term shows it, it does not open the day');
+      expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'November 2026', reason: 'the month stays');
+      expect(find.byKey(const ValueKey('cal-list-3')), findsOneWidget, reason: 'Term III picked');
+      expect(t.widget<InkWell>(find.byKey(const ValueKey('cal-day-25'))).onTap, isNotNull, reason: 'Term II: shows it again');
+      await t.tap(find.byKey(const ValueKey('cal-day-28')));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget, reason: 'now its own term: opens');
+      await t.tap(find.text(AppText.cancel));
+      await t.pumpAndSettle();
     });
 
     // user, 2026-11-25: "redesign calender"
@@ -567,7 +646,7 @@ void main() {
       expect(find.text('NOVEMBER 2026'), findsOneWidget, reason: 'the list is grouped by month');
       // Today: off in this month, brings the month back after moving
       expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('cal-today'))).onPressed, isNull);
-      await t.tap(find.byTooltip('Next month'));
+      await t.tap(find.byKey(const ValueKey('cal-mon-2026-12')));
       await t.pumpAndSettle();
       expect(t.widget<Text>(find.byKey(const ValueKey('cal-month'))).data, 'December 2026');
       await t.tap(find.byKey(const ValueKey('cal-today')));
@@ -608,7 +687,7 @@ void main() {
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text("Add the terms in Year & Terms first: the calendar opens for the terms' dates."), findsOneWidget);
-      expect(t.widget<InkWell>(find.byKey(const ValueKey('cal-day-18'))).onTap, isNull);
+      expect(find.byKey(const ValueKey('cal-day-18')), findsNothing, reason: 'no terms: no calendar to tap');
       expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('att-weekly-offs'))).onPressed, isNull);
     });
 

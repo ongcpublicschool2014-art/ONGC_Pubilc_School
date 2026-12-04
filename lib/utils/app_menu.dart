@@ -136,17 +136,19 @@ const Map<String, String> kNavGroupIcons = {
 const List<AppNavItem> kAppNavItems = [
   AppNavItem('element-3', 'Dashboard', section: 'MAIN MENU'),
 
-  // ADMISSION — enrolling and placing students.
+  // ADMISSION — enrolling and placing students, in workflow order (user,
+  // 2026-12-03 "reorder admission module"): the two ways to admit, placing in
+  // sections, admission numbers and government IDs, then mid-year transfers.
   AppNavItem('profile-add', 'Admission', title: 'Admission Entry', section: 'ADMISSION', adminOnly: true),
-  // Places admissions saved without a class (Fast Admission) and moves them
-  // into students. School: "Section Allocation" via navTitle.
-  AppNavItem('task-square', 'Class Allocation', section: 'ADMISSION', adminOnly: true),
-  // School only: a pre-admission placed in its standard gets its section here,
-  // once the principal approves (school_preadmission_standard.sql).
   AppNavItem('flash', 'Fast Admission', section: 'ADMISSION', adminOnly: true),
-  AppNavItem('ranking', 'Course Transfer', title: 'Student Transfer', section: 'ADMISSION', adminOnly: true),
+  // Places admissions saved without a class and moves them into students.
+  // School: "Section Allocation" via navTitle; a pre-admission placed in its
+  // standard gets its section here, once the principal approves
+  // (school_preadmission_standard.sql).
+  AppNavItem('task-square', 'Class Allocation', section: 'ADMISSION', adminOnly: true),
   AppNavItem('tag', 'New Roll Number', title: 'New Register Number', section: 'ADMISSION', adminOnly: true),
   AppNavItem('note-1', 'EMIS / UMIS', section: 'ADMISSION', adminOnly: true),
+  AppNavItem('ranking', 'Course Transfer', title: 'Student Transfer', section: 'ADMISSION', adminOnly: true),
 
   // STUDENTS
   AppNavItem('people', 'Students', title: 'Student Details', section: 'STUDENTS', adminOnly: true),
@@ -221,6 +223,9 @@ const List<AppNavItem> kAppNavItems = [
   // The text of each transport alert (bus arriving, boarded, trip cancelled
   // ...) by channel (SMS / WhatsApp / push / email) and language.
   AppNavItem('notification-bing', 'Notification Templates', section: 'TRANSPORT', adminOnly: true),
+  // What the crew app's drivers and attenders ask for: leave, expenses, fuel,
+  // service, an alternate vehicle, riders they added (transport_37).
+  AppNavItem('message-question', 'Crew Requests', section: 'TRANSPORT', adminOnly: true),
 
   // Sidebar order (user, 2026-11-13, "daily work first"): Dashboard,
   // Admission, Student Details, Fees, Transfer Certificate, Reports,

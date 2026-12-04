@@ -112,6 +112,7 @@ class AppColors {
   /// colour, filled solid under the mouse.
   static const Map<String, Color> menuTones = {
     'MAIN MENU': primary,
+    'INSTITUTIONS': teal, // Super Admin menu
     'ADMISSION': goldDark,
     'STUDENTS': teal,
     'STAFF': info,
