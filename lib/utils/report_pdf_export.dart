@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +39,49 @@ Future<bool> saveReportPdf(
   /// Printed under the table, e.g. 'Note : Without Tc Students'.
   String? footNote,
 }) async {
+  final bytes = await buildReportPdf(
+    insName: insName,
+    insAddress: insAddress,
+    insCity: insCity,
+    title: title,
+    subtitle: subtitle,
+    headers: headers,
+    rows: rows,
+    rightAlign: rightAlign,
+    landscape: landscape,
+    footNote: footNote,
+  );
+  final result = await pickSavePath(
+    dialogTitle: 'Save PDF',
+    fileName: '$fileName.pdf',
+    type: FileType.custom,
+    allowedExtensions: ['pdf'],
+  );
+  if (result == null) return false;
+  final path = result.toLowerCase().endsWith('.pdf') ? result : '$result.pdf';
+  await File(path).writeAsBytes(bytes);
+  return true;
+}
+
+/// The most pages a report PDF may run to. The pdf package's MultiPage stops
+/// at 20 by default and throws -- a whole-school Consolidated Summary (1150
+/// students, 2026-12-08) failed with "Could not build the PDF". Every report
+/// MultiPage passes this instead.
+const int kReportPdfMaxPages = 5000;
+
+/// The PDF of [saveReportPdf], without the save dialog (tests build it too).
+Future<Uint8List> buildReportPdf({
+  required String insName,
+  required String insAddress,
+  required String insCity,
+  required String title,
+  required String subtitle,
+  required List<String> headers,
+  required List<List<String>> rows,
+  Set<int> rightAlign = const {},
+  bool? landscape,
+  String? footNote,
+}) async {
   final wide = landscape ?? headers.length > 8;
   final format = wide ? PdfPageFormat.a4.landscape : PdfPageFormat.a4;
 
@@ -62,6 +106,7 @@ Future<bool> saveReportPdf(
   final pdf = pw.Document();
   pdf.addPage(pw.MultiPage(
     pageFormat: format,
+    maxPages: kReportPdfMaxPages,
     margin: const pw.EdgeInsets.fromLTRB(18, 16, 18, 18),
     // The heading the other report PDFs use (Daily Collection, DCB Register):
     // left-aligned, institution name bold 13 with the address under it in
@@ -120,15 +165,5 @@ Future<bool> saveReportPdf(
     ],
   ));
 
-  final bytes = await pdf.save();
-  final result = await pickSavePath(
-    dialogTitle: 'Save PDF',
-    fileName: '$fileName.pdf',
-    type: FileType.custom,
-    allowedExtensions: ['pdf'],
-  );
-  if (result == null) return false;
-  final path = result.toLowerCase().endsWith('.pdf') ? result : '$result.pdf';
-  await File(path).writeAsBytes(bytes);
-  return true;
+  return pdf.save();
 }

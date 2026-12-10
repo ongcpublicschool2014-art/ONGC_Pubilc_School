@@ -60,6 +60,14 @@ class TransportService {
 
   static Future<void> saveSettings(Map<String, dynamic> row) => _rpc('tr_settings_save', {'p_row': row});
 
+  /// Live Tracking (transport_41): every active vehicle with its latest
+  /// position and state -> {now, offline_after_min, vehicles: [{vehicle_id,
+  /// code, registration_no, type, tracking_mode, lat, lon, speed_kmph,
+  /// heading_deg, recorded_at, trip_id, schedule_name, direction,
+  /// route_name, state (MOVING | STOPPED | OFFLINE)}]}.
+  static Future<Map<String, dynamic>> vehicleLive() async =>
+      Map<String, dynamic>.from(await _rpc('tr_vehicle_live') as Map);
+
   /// For Stage Fees: {year: '2026-2027', feetypes: [{fee_id, feedesc,
   /// feeshort}, ...] (transport ones: fee category TRA), terms: [{sem_id,
   /// semname, semshort, semstart, semend}, ...] (the year's semesters)}

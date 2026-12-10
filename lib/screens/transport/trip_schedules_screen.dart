@@ -10,6 +10,7 @@ import '../../utils/friendly_error.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/form_section_panel.dart';
 import 'transport_master_panel.dart';
 
 /// TRIP SCHEDULES -- the timetable a bus runs on one route: pickup or drop,
@@ -451,9 +452,13 @@ class _TripScheduleDialogState extends State<TripScheduleDialog> {
       note = '${_drop ? 'Drop' : 'Pickup'}: the route\'s stops ${_drop != _reversed ? 'from the last to the first' : 'in order'}. '
           'Tick the stops this schedule serves and set when the bus reaches each one. $ticked of ${visit.length} ticked.';
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    return FormSectionPanel(
+      title: 'Stops',
+      icon: 'routing',
+      compact: AppUI.compact(context),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
-        Expanded(child: AppUI.sectionLabel('Stops')),
+        Expanded(child: Text(note, style: AppUI.muted)),
         if (visit.length > 1)
           Tooltip(
             message: 'Turn the stop list round, for a route whose stops are numbered from the school outward.',
@@ -471,9 +476,9 @@ class _TripScheduleDialogState extends State<TripScheduleDialog> {
             label: const Text('Spread times evenly'),
           ),
       ]),
-      Text(note, style: AppUI.muted),
       if (visit.isNotEmpty) ...[SizedBox(height: 10.h), _stopsTable(visit)],
-    ]);
+      ]),
+    );
   }
 
   Widget _stopsTable(List<_StopLine> visit) {
@@ -610,8 +615,8 @@ class _TripScheduleDialogState extends State<TripScheduleDialog> {
             child: SingleChildScrollView(
               padding: EdgeInsets.all(AppUI.cardPad),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                TrFormBody(key: _form, fields: _fields, initial: _start, enabled: !_busy, onChanged: _changed),
-                SizedBox(height: 20.h),
+                TrFormBody(key: _form, fields: _fields, initial: _start, enabled: !_busy, onChanged: _changed, sectionPanels: true),
+                SizedBox(height: 14.h),
                 _stopsSection(),
               ]),
             ),

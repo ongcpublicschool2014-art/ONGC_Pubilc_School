@@ -45,3 +45,4 @@ transport_37_crew_requests.sql           always
 transport_38_crew_requests_menu.sql      once
 transport_39_crew_tracking.sql           always
 transport_40_staff_leave_desk.sql        always
+transport_41_live_tracking.sql           always

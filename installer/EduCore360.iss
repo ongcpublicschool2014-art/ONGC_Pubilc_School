@@ -87,12 +87,17 @@ Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}"
 ; Per-user state — flutter_secure_storage.dat + shared_preferences.json.
 ; The path comes from the Windows runner's CompanyName + ProductName
-; (see windows/runner/Runner.rc). Wiping this folder forces the next
-; install to ask for a fresh device activation code.
-Type: filesandordirs; Name: "{userappdata}\com.edudesk\EduCore 360"
+; (windows/runner/Runner.rc: "com.edudesk" + "FIT School"). Wiping this
+; folder forces the next install to ask for a fresh device activation code.
+; Until 2026-12-05 this named "com.edudesk\EduCore 360" -- the COLLEGE app's
+; folder -- so uninstalling FIT School wiped the college app's activation and
+; settings on a PC with both, and left FIT School's own state behind.
+Type: filesandordirs; Name: "{userappdata}\com.edudesk\FIT School"
 Type: dirifempty;    Name: "{userappdata}\com.edudesk"
 
-[UninstallRun]
-; Remove the Windows Credential Manager entry that holds the AES key
-; for flutter_secure_storage.dat. Harmless if it doesn't exist.
-Filename: "cmdkey.exe"; Parameters: "/delete:key_school_admin_VGhpcyBpcyB0aGUgcHJlZml4IGZv_"; Flags: runhidden; RunOnceId: "DelSecureStorageCred"
+; No [UninstallRun] cmdkey delete of the secure-storage AES key any more.
+; Its Credential Manager name is key_<BINARY_NAME>_..., and BINARY_NAME is
+; "school_admin" for BOTH FIT School and the college app, so deleting it broke
+; the college app's stored data on a shared PC. It is not needed for a clean
+; reinstall: with the folder above gone there is no data file for the key to
+; open, and the next run starts fresh (activation asked again).
