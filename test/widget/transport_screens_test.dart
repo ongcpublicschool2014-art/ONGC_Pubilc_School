@@ -339,6 +339,9 @@ void main() {
     testWidgets('reverse order turns the stops round, and they keep their times', (t) async {
       await open(t, schedule('PICKUP'));
       expect(t.getRect(find.text('Mill Gate')).top, lessThan(t.getRect(find.text('Lake View')).top));
+      // the Stops section sits below the form's section panels: scroll to it
+      await t.ensureVisible(find.text('Reverse order'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Reverse order'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
@@ -360,6 +363,8 @@ void main() {
 
     testWidgets('spread times evenly puts the ticked stops between start and end', (t) async {
       await open(t, schedule('PICKUP'));
+      await t.ensureVisible(find.text('Spread times evenly'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Spread times evenly'));
       await t.pumpAndSettle();
       await t.tap(find.text('Replace')); // times were already set

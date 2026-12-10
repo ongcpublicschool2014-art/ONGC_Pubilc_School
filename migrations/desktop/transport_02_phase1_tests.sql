@@ -3361,6 +3361,123 @@ BEGIN
     n := n + 22;
   END;
 
+  -- 35. Daily Trips' Staff Leave tab (transport_40): the leave listed
+  --     (waiting, approved and not over, all in a span) with the trips that
+  --     still have the crew member; decided by a role with Daily Trips only;
+  --     an approved leave taken back with why (not twice, not one over); the
+  --     office enters leave (approved as made, with the trips; the rules, no
+  --     overlap); the crew app sees what the office did; access.
+  DECLARE td date := transport_core._today(); rl bigint; gl bigint; pl bigint; vl bigint; dl bigint; al bigint; sl bigint;
+    t1 bigint; t2 bigint; kl text; w jsonb; x jsonb; lid bigint; lid2 bigint; lid3 bigint; tk_d text := repeat('d', 32);
+    dev jsonb := '{"device_uid":"zt35-phone-1","platform":"ANDROID"}';
+    ql text := $q$SELECT public.tr_staff_leave_save(%L, %L)$q$; qd text := $q$SELECT public.tr_crew_request_decide(%L, %L)$q$;
+  BEGIN
+    -- a drop with its driver and attender tomorrow and the day after
+    rl := public.tr_save(tk_a, 'route', '{"route_code":"zt-leave","route_name":"Leave Line"}');
+    gl := public.tr_save(tk_a, 'stage', jsonb_build_object('route_id', rl, 'stage_no', 1, 'stage_name', 'Near'));
+    pl := public.tr_save(tk_a, 'stop', jsonb_build_object('route_id', rl, 'stage_id', gl, 'stop_seq', 1, 'stop_name', 'Leave Stop',
+                                                          'latitude', 13.2, 'longitude', 80.2));
+    vl := public.tr_save(tk_a, 'vehicle', jsonb_build_object('fuel_type', 'DIESEL', 'vehicle_code', 'zt-leave-bus', 'registration_no', 'zt01lv0035',
+                                                             'vehicle_type', 'BUS', 'seating_capacity', 40, 'ownership_type', 'OWNED'));
+    dl := public.tr_save(tk_a, 'staff', '{"staff_code":"zt-lv-d","staff_type":"DRIVER","full_name":"Leave Driver","mobile":"9876511591"}');
+    al := public.tr_save(tk_a, 'staff', '{"staff_code":"zt-lv-a","staff_type":"ATTENDER","full_name":"Leave Attender","mobile":"9876511592"}');
+    sl := public.tr_save(tk_a, 'schedule', jsonb_build_object('schedule_code', 'zt-lv-m', 'schedule_name', 'Leave Drop', 'route_id', rl, 'direction', 'DROP',
+            'vehicle_id', vl, 'planned_start', '15:00', 'planned_end', '15:40', 'run_days', '[1,2,3,4,5,6,7]'::jsonb, 'effective_from', '2026-06-01',
+            'stops', jsonb_build_array(jsonb_build_object('stop_id', pl, 'planned_time', '15:10'))));
+    INSERT INTO transport20262027.tr_trip (inst_id, schedule_id, route_id, trip_date, direction, vehicle_id, planned_start_at, planned_end_at)
+    VALUES (1, sl, rl, td + 1, 'DROP', vl, (td + 1) + time '09:30', (td + 1) + time '10:10') RETURNING trip_id INTO t1;
+    INSERT INTO transport20262027.tr_trip (inst_id, schedule_id, route_id, trip_date, direction, vehicle_id, planned_start_at, planned_end_at)
+    VALUES (1, sl, rl, td + 2, 'DROP', vl, (td + 2) + time '09:30', (td + 2) + time '10:10') RETURNING trip_id INTO t2;
+    INSERT INTO transport20262027.tr_trip_staff (trip_id, staff_id, duty_role) VALUES (t1, dl, 'DRIVER'), (t1, al, 'ATTENDER'), (t2, dl, 'DRIVER');
+    PERFORM public.tr_staff_app_password_set(tk_a, jsonb_build_object('staff_id', dl, 'password', 'leave123', 'must_change', false));
+    kl := public.tr_crew_login('9876511591', 'leave123', dev)->>'token';
+    -- a role with Daily Trips only
+    INSERT INTO public.app_session (token_hash, use_id, ins_id, ur_id, role, yrlabel) VALUES
+      (encode(extensions.digest(tk_d, 'sha256'), 'hex'), u, 1, 987655, 'Transport Clerk', '2026-2027');
+    INSERT INTO public.rolemenuaccess (ins_id, ur_id, menulabel, activestatus) VALUES (1, 987655, 'Daily Trips', 1);
+
+    -- the driver applies on the app: waiting, with the two trips that still have them
+    w := public.tr_crew_leave_save(kl, jsonb_build_object('client_uuid', gen_random_uuid(), 'from_date', td + 1, 'to_date', td + 2,
+           'leave_type', 'SICK', 'reason', 'Fever'));
+    lid := (w->>'staff_leave_id')::bigint;
+    w := public.tr_staff_leave_list(tk_d, '{}');
+    SELECT e INTO x FROM jsonb_array_elements(w->'rows') e WHERE (e->>'id')::bigint = lid;
+    IF x IS NULL OR x->>'status' <> 'APPLIED' OR NOT (x->>'by_app')::boolean OR (x->>'days')::numeric <> 2
+       OR jsonb_array_length(x->'trips') <> 2 OR x->'trips'->0->>'duty_role' <> 'DRIVER' OR (x->'trips'->0->>'trip_id')::bigint <> t1
+       OR x->>'staff_name' <> 'Leave Driver' OR (w->'counts'->>'waiting')::int < 1
+       OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(w->'staff') s WHERE (s->>'staff_id')::bigint = al) THEN
+      bad := bad || ('staff leave list (waiting): ' || left(COALESCE(x::text, w::text), 300)); END IF;
+    -- approved from Daily Trips: the trips named; listed as approved, no longer waiting
+    w := public.tr_crew_request_decide(tk_d, jsonb_build_object('kind', 'LEAVE', 'id', lid, 'day', td + 1, 'decision', 'APPROVED'));
+    IF w->>'status' <> 'APPROVED' OR jsonb_array_length(w->'trips') <> 2 THEN
+      bad := bad || ('leave approved from Daily Trips: ' || w::text); END IF;
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(public.tr_staff_leave_list(tk_d, '{"status":"APPROVED"}')->'rows') e
+                    WHERE (e->>'id')::bigint = lid AND jsonb_array_length(e->'trips') = 2)
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(public.tr_staff_leave_list(tk_d, '{}')->'rows') e WHERE (e->>'id')::bigint = lid) THEN
+      bad := bad || 'an approved leave not listed as approved'::text; END IF;
+    -- Daily Trips' other kinds stay with Crew Requests
+    bad := bad || pg_temp.fails(format(qd, tk_d, jsonb_build_object('kind', 'FUEL', 'id', 1, 'day', td, 'decision', 'VERIFIED')), 'no access');
+    -- taken back: why needed; then cancelled, with it; not twice
+    bad := bad || pg_temp.fails(format(qd, tk_d, jsonb_build_object('kind', 'LEAVE', 'id', lid, 'day', td + 1, 'decision', 'CANCELLED')),
+                                'Write why the leave is taken back');
+    PERFORM public.tr_crew_request_decide(tk_d, jsonb_build_object('kind', 'LEAVE', 'id', lid, 'day', td + 1, 'decision', 'CANCELLED',
+              'remarks', 'Needed on the trips'));
+    IF (SELECT status || ':' || decision_remarks FROM transport20262027.tr_staff_leave WHERE staff_leave_id = lid)
+       IS DISTINCT FROM 'CANCELLED:Needed on the trips' THEN
+      bad := bad || 'an approved leave not taken back'::text; END IF;
+    bad := bad || pg_temp.fails(format(qd, tk_d, jsonb_build_object('kind', 'LEAVE', 'id', lid, 'day', td + 1, 'decision', 'CANCELLED',
+                                       'remarks', 'x')), 'already cancelled');
+
+    -- the office enters leave: approved as made, with the trip of that day
+    w := public.tr_staff_leave_save(tk_d, jsonb_build_object('staff_id', dl, 'from_date', td + 1, 'to_date', td + 1, 'leave_type', 'casual',
+           'half_day', true, 'reason', ' Bank work '));
+    lid2 := (w->>'id')::bigint;
+    IF w->>'status' <> 'APPROVED' OR jsonb_array_length(w->'trips') <> 1 OR (w->'trips'->0->>'trip_id')::bigint <> t1
+       OR (SELECT format('%s:%s:%s:%s:%s', status, leave_type, half_day, decided_by = u, applied_by_staff_id IS NULL)
+             FROM transport20262027.tr_staff_leave WHERE staff_leave_id = lid2) IS DISTINCT FROM 'APPROVED:CASUAL:t:t:t'
+       OR (SELECT reason FROM transport20262027.tr_staff_leave WHERE staff_leave_id = lid2) <> 'Bank work' THEN
+      bad := bad || ('leave entered by the office: ' || w::text); END IF;
+    -- the rules
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', dl, 'from_date', td + 1, 'leave_type', 'SICK', 'reason', 'x')),
+                                'already has leave from');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', al, 'from_date', td + 1, 'to_date', td + 2, 'half_day', true,
+                                       'leave_type', 'SICK', 'reason', 'x')), 'A half day is one day');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', al, 'from_date', td + 1, 'leave_type', 'SICK')), 'Write why');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', al, 'from_date', td + 1, 'leave_type', 'HOLIDAY', 'reason', 'x')),
+                                'Choose the kind of leave');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', al, 'from_date', td + 2, 'to_date', td + 1, 'leave_type', 'SICK',
+                                       'reason', 'x')), 'before the first');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', 0, 'from_date', td + 1, 'leave_type', 'SICK', 'reason', 'x')),
+                                'Choose the staff member');
+    bad := bad || pg_temp.fails(format(ql, tk_a, jsonb_build_object('staff_id', al, 'from_date', td + 200, 'leave_type', 'SICK', 'reason', 'x')),
+                                '6 months ahead');
+    -- a leave already over is not taken back
+    w := public.tr_staff_leave_save(tk_a, jsonb_build_object('staff_id', al, 'from_date', td - 3, 'to_date', td - 2, 'leave_type', 'SICK', 'reason', 'Fever'));
+    lid3 := (w->>'id')::bigint;
+    bad := bad || pg_temp.fails(format(qd, tk_a, jsonb_build_object('kind', 'LEAVE', 'id', lid3, 'day', td - 3, 'decision', 'CANCELLED',
+                                       'remarks', 'x')), 'This leave is over');
+    -- all of a span: the taken-back one too
+    w := public.tr_staff_leave_list(tk_a, jsonb_build_object('status', 'ALL', 'from', td, 'to', td + 5));
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(w->'rows') e WHERE (e->>'id')::bigint = lid AND e->>'status' = 'CANCELLED')
+       OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(w->'rows') e WHERE (e->>'id')::bigint = lid2)
+       OR EXISTS (SELECT 1 FROM jsonb_array_elements(w->'rows') e WHERE (e->>'id')::bigint = lid3) THEN
+      bad := bad || ('staff leave list (all of a span): ' || left(w::text, 300)); END IF;
+    -- the crew app shows what the office did
+    w := public.tr_crew_requests(kl);
+    IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(w->'leaves') e WHERE (e->>'staff_leave_id')::bigint = lid
+                     AND e->>'status' = 'CANCELLED' AND e->>'decision_remarks' = 'Needed on the trips')
+       OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(w->'leaves') e WHERE (e->>'staff_leave_id')::bigint = lid2 AND e->>'status' = 'APPROVED') THEN
+      bad := bad || 'the crew app does not see the office''s leave'::text; END IF;
+    -- access: Daily Trips or Crew Requests
+    bad := bad || pg_temp.fails($q$SELECT public.tr_staff_leave_list(repeat('c', 32), '{}')$q$, 'no access');
+    bad := bad || pg_temp.fails(format(ql, tk_ac, jsonb_build_object('staff_id', al, 'from_date', td + 1, 'leave_type', 'SICK', 'reason', 'x')),
+                                'no access');
+    bad := bad || pg_temp.fails($q$SELECT public.tr_staff_leave_list(repeat('a', 32), '{"status":"SOME"}')$q$, 'Choose which leave');
+    IF NOT has_function_privilege('anon', 'public.tr_staff_leave_list(text, jsonb)', 'EXECUTE') THEN
+      bad := bad || 'tr_staff_leave_list: grants'::text; END IF;
+    n := n + 22;
+  END;
+
 
   bad := array_remove(bad, NULL);
   IF cardinality(bad) > 0 THEN RAISE EXCEPTION 'TESTS_FAILED % of %: %', cardinality(bad), n, array_to_string(bad, ' || '); END IF;

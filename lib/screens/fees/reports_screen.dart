@@ -27,6 +27,7 @@ import '../../utils/school_terms.dart';
 import '../../widgets/app_dropdown_field.dart';
 import '../../widgets/app_multi_pick.dart';
 import '../../utils/save_path.dart';
+import '../../utils/report_pdf_export.dart' show kReportPdfMaxPages;
 
 const _termOrder = [
   'I SEMESTER', 'I TERM', 'II SEMESTER', 'II TERM', 'III SEMESTER', 'III TERM',
@@ -3071,6 +3072,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
         _formatNumber(rows.fold<double>(0, (s, r) => s + (r['balance'] as double))),
       ]);
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(20),
         header: (_) => pw.Column(
@@ -3655,6 +3657,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
       data.add(['', 'Grand Total', '', '', if (!isSchool) '', '', '', _formatNumber(grandPending), _formatNumber(grandConcess), if (!isSchool) '', '']);
 
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(20),
         header: (_) => pw.Column(
@@ -5339,6 +5342,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
     const headers = ['Date', 'Doc No.', 'Term', 'Fee Type', 'Reference', 'Debit (Rs.)', 'Credit (Rs.)'];
     final pdf = pw.Document();
     pdf.addPage(pw.MultiPage(
+      maxPages: kReportPdfMaxPages, // not the package default of 20
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.fromLTRB(20, 18, 20, 18),
       header: (_) => pw.Column(
@@ -5547,6 +5551,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
         '', _formatNumber(totBalance)]);
 
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         // 12 columns don't fit portrait.
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(24),
@@ -7964,6 +7969,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
 
       final pdf = pw.Document();
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         // 14 columns do not fit portrait.
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(20),
@@ -8275,6 +8281,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
       }
       final pdf = pw.Document();
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(18),
         header: (_) => pw.Column(
@@ -8573,6 +8580,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
       final pdf = pw.Document();
       pdf.addPage(
         pw.MultiPage(
+          maxPages: kReportPdfMaxPages, // not the package default of 20
           pageFormat: PdfPageFormat.a4.landscape,
           margin: const pw.EdgeInsets.all(24),
           header: (_) {
@@ -9111,6 +9119,7 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
 
       final pdf = pw.Document();
       pdf.addPage(pw.MultiPage(
+        maxPages: kReportPdfMaxPages, // not the package default of 20
         // A3 landscape: this statement is printed on A3, and an A4 layout put
         // on A3 paper covers only 297/420 of the width -- a table stranded at
         // 70% of the sheet with type too small to read.

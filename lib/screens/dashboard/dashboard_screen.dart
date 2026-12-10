@@ -48,6 +48,7 @@ import '../attendance/leave_outpass_screen.dart';
 import '../transport/trip_schedules_screen.dart';
 import '../transport/duty_roster_screen.dart';
 import '../transport/daily_trips_screen.dart';
+import '../transport/live_tracking_screen.dart';
 import '../transport/crew_requests_screen.dart';
 import '../transport/notification_templates_screen.dart';
 import '../transport/student_enrollment_screen.dart';
@@ -687,6 +688,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       groupedIndices[section]!.add(i);
     }
+    // Sections in heading order (kMenuGroups); ties keep their first-seen order.
+    final firstSeen = {for (var i = 0; i < orderedSections.length; i++) orderedSections[i]: i};
+    orderedSections.sort((a, b) {
+      final c = menuSectionRank(a).compareTo(menuSectionRank(b));
+      return c != 0 ? c : firstSeen[a]!.compareTo(firstSeen[b]!);
+    });
+    // Starts a new heading: the first section, or one in another group.
+    bool newGroup(int s) => s == 0 || menuGroupOf(orderedSections[s]) != menuGroupOf(orderedSections[s - 1]);
+    // The heading to draw above section [s], if it starts a titled group.
+    String? headingOf(int s) {
+      if (!newGroup(s)) return null;
+      final g = menuGroupOf(orderedSections[s]);
+      final title = g < kMenuGroups.length ? kMenuGroups[g].$1 : '';
+      return title.isEmpty ? null : title;
+    }
 
     final hPad = collapsed
         // Fixed (non-.w) inside the fixed 78px rail — scaled units overflow it.
@@ -825,11 +841,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   for (var s = 0; s < orderedSections.length; s++) ...[
                     if (collapsed) ...[
-                      // Icon-only sidebar: keep the flat grouped layout.
-                      SizedBox(height: s == 0 ? 4.h : 18.h),
+                      // Icon-only sidebar: keep the flat grouped layout; a
+                      // short line stands in for each heading.
+                      if (s == 0)
+                        SizedBox(height: 4.h)
+                      else if (newGroup(s))
+                        _collapsedGroupLine()
+                      else
+                        SizedBox(height: 8.h),
                       for (final idx in groupedIndices[orderedSections[s]]!)
                         _buildNavTile(context, idx, collapsed),
-                    ] else if (orderedSections[s] == 'MAIN MENU' ||
+                    ] else ...[
+                    // The heading over a run of related sections (kMenuGroups).
+                    if (headingOf(s) != null) _buildMenuGroupHeading(headingOf(s)!, first: s == 0),
+                    if (orderedSections[s] == 'MAIN MENU' ||
                         groupedIndices[orderedSections[s]]!.length < 2) ...[
                       // Standalone items — no group header. Applies to MAIN MENU
                       // (Dashboard) and to any section holding a single item:
@@ -866,6 +891,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ] else ...[
                       // A closed group: just its header; tapping opens it.
                       _buildSectionHeader(context, orderedSections[s]),
+                    ],
                     ],
                   ],
                   SizedBox(height: 16.h),
@@ -960,6 +986,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ]),
     );
   }
+
+  /// A heading over related sections (kMenuGroups): small spaced capitals in
+  /// the muted menu colour, then a hairline to the edge. Not clickable.
+  Widget _buildMenuGroupHeading(String title, {bool first = false}) => Padding(
+        key: ValueKey('nav-heading-$title'),
+        padding: EdgeInsets.only(left: 10.w, right: 4.w, top: first ? 4.h : 12.h, bottom: 7.h),
+        child: Row(children: [
+          Text(
+            title.toUpperCase(),
+            maxLines: 1,
+            style: TextStyle(fontSize: 10.sp, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: AppColors.menuMuted),
+          ),
+          SizedBox(width: 8.w),
+          const Expanded(child: Divider(height: 1, thickness: 1, color: AppColors.menuBorder)),
+        ]),
+      );
+
+  /// In the icon-only sidebar a short line stands in for a group heading.
+  Widget _collapsedGroupLine() => const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Divider(height: 1, thickness: 1, color: AppColors.menuBorder),
+      );
 
   /// Collapsible section header (Admin / Admission / Students / Fees / General).
   /// Tapping toggles the group's items. Highlights when it holds the active
@@ -1829,7 +1877,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Screens that manage their own scroll and need full bounded height
   bool _isFullHeightScreen() {
     final label = _navItems[_selectedNavIndex].label;
-    return label == 'Dashboard' || label == 'Students' || label == 'Fee Demand' || label == 'Fee Demand Import' || label == 'Fee Collection' || label == 'Student Ledger' || label == 'Fee Demand Approval' || label == 'Transactions' || label == 'Users' || label == 'Notices' || label == 'Notifications' || label == 'Master Data' || label == 'Bank Reconciliation' || label == 'Bank Accounts' || label == 'Reports' || label == 'Daily Collection' || label == 'Pending Payment' || label == 'Pending Details' || label == 'Consolidated Status' || label == 'Consolidated Summary' || label == 'Receiptwise Report' || label == 'Receiptwise Abstract' || label == 'Datewise Abstract' || label == 'DCB Statement' || label == 'Division Summary' || label == 'Fee Matrix' || label == 'Pending Fee Report' || label == 'Advance Reconciliation Report' || label == 'TC Certificate' || label == 'TC Approval' || label == 'TC Print' || label == 'TC Format' || label == 'DCB Register' || label == 'Advance Register' || label == 'Admission Register' || label == 'TC Report' || label == 'Transport Setup' || label == 'Routes & Stops' || label == 'Vehicles' || label == 'Transport Staff' || label == 'Staff' || label == 'Attendance Entry' || label == 'Leave & Out-pass' || label == 'Attendance Report' || label == 'Attendance Setup' || label == 'Trip Schedules' || label == 'Duty Roster' || label == 'Student Enrollment' || label == 'Vehicle Allotment' || label == 'Stage Fees' || label == 'Admission' || label == 'Fast Admission' || label == 'Class Allocation' || label == 'Allot Section' || label == 'Course Transfer' || label == 'Transfer Certificate' || label == 'New Roll Number' || label == 'EMIS / UMIS' || label == 'Admission Master' || label == 'Fee Master' || label == 'Fee Concession' || label == 'Concession Approval' || label == 'Fee Refund' || label == 'Fee Cancel Receipt' || label == 'Misc Collection' || label == 'Advance Collection' || label == 'Advance Fee Collection' || label == 'Advance Adjustment' || label == 'Year End Process' || label == 'Payment Gateways' || label == 'Fee Collection Import' || label == 'Roles & Access' || label == 'Daily Trips' || label == 'Notification Templates' || label == 'Crew Requests' || label == kSequenceMenu;
+    return label == 'Dashboard' || label == 'Students' || label == 'Fee Demand' || label == 'Fee Demand Import' || label == 'Fee Collection' || label == 'Student Ledger' || label == 'Fee Demand Approval' || label == 'Transactions' || label == 'Users' || label == 'Notices' || label == 'Notifications' || label == 'Master Data' || label == 'Bank Reconciliation' || label == 'Bank Accounts' || label == 'Reports' || label == 'Daily Collection' || label == 'Pending Payment' || label == 'Pending Details' || label == 'Consolidated Status' || label == 'Consolidated Summary' || label == 'Receiptwise Report' || label == 'Receiptwise Abstract' || label == 'Datewise Abstract' || label == 'DCB Statement' || label == 'Division Summary' || label == 'Fee Matrix' || label == 'Pending Fee Report' || label == 'Advance Reconciliation Report' || label == 'TC Certificate' || label == 'TC Approval' || label == 'TC Print' || label == 'TC Format' || label == 'DCB Register' || label == 'Advance Register' || label == 'Admission Register' || label == 'TC Report' || label == 'Transport Setup' || label == 'Routes & Stops' || label == 'Vehicles' || label == 'Transport Staff' || label == 'Staff' || label == 'Attendance Entry' || label == 'Leave & Out-pass' || label == 'Attendance Report' || label == 'Attendance Setup' || label == 'Trip Schedules' || label == 'Duty Roster' || label == 'Student Enrollment' || label == 'Vehicle Allotment' || label == 'Stage Fees' || label == 'Admission' || label == 'Fast Admission' || label == 'Class Allocation' || label == 'Allot Section' || label == 'Course Transfer' || label == 'Transfer Certificate' || label == 'New Roll Number' || label == 'EMIS / UMIS' || label == 'Admission Master' || label == 'Fee Master' || label == 'Fee Concession' || label == 'Concession Approval' || label == 'Fee Refund' || label == 'Fee Cancel Receipt' || label == 'Misc Collection' || label == 'Advance Collection' || label == 'Advance Fee Collection' || label == 'Advance Adjustment' || label == 'Year End Process' || label == 'Payment Gateways' || label == 'Fee Collection Import' || label == 'Roles & Access' || label == 'Daily Trips' || label == 'Live Tracking' || label == 'Notification Templates' || label == 'Crew Requests' || label == kSequenceMenu;
   }
 
   /// Which tab a sidebar sub-item opens, resolved by LABEL.
@@ -1935,6 +1983,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (selectedMenu == 'Trip Schedules') return const TripSchedulesScreen();
     if (selectedMenu == 'Duty Roster') return const DutyRosterScreen();
     if (selectedMenu == 'Daily Trips') return const DailyTripsScreen();
+    if (selectedMenu == 'Live Tracking') return const LiveTrackingScreen();
     if (selectedMenu == 'Notification Templates') return const NotificationTemplatesScreen();
     if (selectedMenu == 'Crew Requests') return const CrewRequestsScreen();
     if (selectedMenu == 'Student Enrollment') return const StudentEnrollmentScreen();

@@ -42,7 +42,31 @@ class TransportService {
   static Future<Map<String, dynamic>> decideCrewRequest(Map<String, dynamic> row) async =>
       Map<String, dynamic>.from(await _rpc('tr_crew_request_decide', {'p_row': row}) as Map);
 
+  /// Daily Trips' Staff Leave tab (transport_40): {status WAITING | APPROVED
+  /// | ALL, from, to} -> {today, counts: {waiting, approved}, rows: [{id,
+  /// day, staff_name, from_date, to_date, days, half_day, leave_type, reason,
+  /// status, applied_at, by_app, decided_by_name, decided_at,
+  /// decision_remarks, trips: [{trip_id, trip_date, schedule_code,
+  /// direction, duty_role, vehicle_code}]}], staff: [...]}. Decided with
+  /// [decideCrewRequest] (kind LEAVE).
+  static Future<Map<String, dynamic>> staffLeaves(Map<String, dynamic> filter) async =>
+      Map<String, dynamic>.from(await _rpc('tr_staff_leave_list', {'p_row': filter}) as Map);
+
+  /// The office enters leave for a crew member, approved as it is made:
+  /// {staff_id, from_date, to_date, leave_type, half_day, reason} -> {id,
+  /// day, status, trips}.
+  static Future<Map<String, dynamic>> saveStaffLeave(Map<String, dynamic> row) async =>
+      Map<String, dynamic>.from(await _rpc('tr_staff_leave_save', {'p_row': row}) as Map);
+
   static Future<void> saveSettings(Map<String, dynamic> row) => _rpc('tr_settings_save', {'p_row': row});
+
+  /// Live Tracking (transport_41): every active vehicle with its latest
+  /// position and state -> {now, offline_after_min, vehicles: [{vehicle_id,
+  /// code, registration_no, type, tracking_mode, lat, lon, speed_kmph,
+  /// heading_deg, recorded_at, trip_id, schedule_name, direction,
+  /// route_name, state (MOVING | STOPPED | OFFLINE)}]}.
+  static Future<Map<String, dynamic>> vehicleLive() async =>
+      Map<String, dynamic>.from(await _rpc('tr_vehicle_live') as Map);
 
   /// For Stage Fees: {year: '2026-2027', feetypes: [{fee_id, feedesc,
   /// feeshort}, ...] (transport ones: fee category TRA), terms: [{sem_id,

@@ -18,6 +18,7 @@ import '../../widgets/app_dropdown_field.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/form_section_panel.dart';
 import 'stop_map_picker.dart';
 
 /// Shared parts of the transport master screens: a field-driven form
@@ -395,6 +396,30 @@ class TrField {
   });
 }
 
+/// The icon on a form section's header band ([TrFormBody.sectionPanels]),
+/// picked from its title ([TrField.section]).
+String trSectionIcon(String? heading) {
+  final h = (heading ?? '').toLowerCase();
+  if (h.contains('licence')) return 'personalcard';
+  if (h.contains('safety') || h.contains('verification')) return 'shield-tick';
+  if (h.contains('staff') || h.contains('parent')) return 'user';
+  if (h.contains('employ')) return 'briefcase';
+  if (h.contains('document')) return 'document-text';
+  if (h.contains('location')) return 'location';
+  if (h.contains('vehicle')) return 'bus';
+  if (h.contains('vendor') || h.contains('ownership')) return 'building-4';
+  if (h.contains('agreement')) return 'note-2';
+  if (h.contains('tax') || h.contains('bank')) return 'bank';
+  if (h.contains('fuel')) return 'gas-station';
+  if (h.contains('service')) return 'setting-2';
+  if (h.contains('device') || h.contains('tracking')) return 'gps';
+  if (h.contains('timing') || h.contains('schedule')) return 'clock';
+  if (h.contains('limit') || h.contains('rule')) return 'setting-4';
+  if (h.contains('check')) return 'task-square';
+  if (h.contains('crew')) return 'mobile';
+  return 'document-text';
+}
+
 /// The fields of one record. Keep a GlobalKey to call [TrFormBodyState.collect].
 class TrFormBody extends StatefulWidget {
   final List<TrField> fields;
@@ -403,7 +428,13 @@ class TrFormBody extends StatefulWidget {
 
   /// Called with everything the form holds after the user changes a field.
   final ValueChanged<Map<String, dynamic>>? onChanged;
-  const TrFormBody({super.key, required this.fields, this.initial = const {}, this.enabled = true, this.onChanged});
+
+  /// Draws each titled group of fields ([TrField.section]) as a
+  /// [FormSectionPanel] -- the tinted band with an icon tile used by the
+  /// other modules' forms -- instead of a small caps heading. A form with no
+  /// sections stays plain.
+  final bool sectionPanels;
+  const TrFormBody({super.key, required this.fields, this.initial = const {}, this.enabled = true, this.onChanged, this.sectionPanels = false});
 
   @override
   State<TrFormBody> createState() => TrFormBodyState();
@@ -993,9 +1024,27 @@ class TrFormBodyState extends State<TrFormBody> {
             ]),
           );
 
-      // The room left of the photo. On a very narrow form the photo goes
-      // above the fields instead, still on the right.
-      final besideWidth = c.maxWidth - _photoWidth - gap;
+      // One group's fields in [width]: the photo (first group only) on the
+      // right of them, or above them on a very narrow form.
+      Widget body(List<TrField> fields, bool withPhoto, double width) {
+        final besideWidth = width - _photoWidth - gap;
+        if (withPhoto && besideWidth >= 320) {
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: fieldsIn(fields, besideWidth, oneColumnBelow: 400)),
+            SizedBox(width: gap),
+            photoColumn(),
+          ]);
+        }
+        if (withPhoto) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            Align(alignment: Alignment.centerRight, child: photoColumn()),
+            if (fields.isNotEmpty) ...[SizedBox(height: 12.h), fieldsIn(fields, width)],
+          ]);
+        }
+        return fieldsIn(fields, width);
+      }
+
+      final panels = widget.sectionPanels && groups.any((g) => g.$1 != null);
       final children = <Widget>[];
       if (groups.isEmpty && photos.isNotEmpty) {
         children.add(Align(alignment: Alignment.centerRight, child: photoColumn()));
@@ -1003,21 +1052,19 @@ class TrFormBodyState extends State<TrFormBody> {
       for (var i = 0; i < groups.length; i++) {
         final (heading, fields) = groups[i];
         final withPhoto = i == 0 && photos.isNotEmpty;
-        if (heading == null && fields.isEmpty && !withPhoto) continue;
-        if (children.isNotEmpty) children.add(SizedBox(height: 16.h));
-        if (heading != null) children.add(AppUI.sectionLabel(heading));
-        if (withPhoto && besideWidth >= 320) {
-          children.add(Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: fieldsIn(fields, besideWidth, oneColumnBelow: 400)),
-            SizedBox(width: gap),
-            photoColumn(),
-          ]));
-        } else if (withPhoto) {
-          children.add(Align(alignment: Alignment.centerRight, child: photoColumn()));
-          if (fields.isNotEmpty) children.addAll([SizedBox(height: 12.h), fieldsIn(fields, c.maxWidth)]);
-        } else if (fields.isNotEmpty) {
-          children.add(fieldsIn(fields, c.maxWidth));
+        if (fields.isEmpty && !withPhoto && (heading == null || panels)) continue;
+        if (children.isNotEmpty) children.add(SizedBox(height: panels ? 14.h : 16.h));
+        if (panels) {
+          children.add(FormSectionPanel(
+            title: heading ?? 'Details',
+            icon: trSectionIcon(heading),
+            compact: AppUI.compact(context),
+            child: LayoutBuilder(builder: (_, inner) => body(fields, withPhoto, inner.maxWidth)),
+          ));
+          continue;
         }
+        if (heading != null) children.add(AppUI.sectionLabel(heading));
+        if (fields.isNotEmpty || withPhoto) children.add(body(fields, withPhoto, c.maxWidth));
       }
       return FocusTraversalGroup(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: children),
@@ -1122,7 +1169,7 @@ class _TrFormDialogState extends State<_TrFormDialog> {
           Flexible(
             child: SingleChildScrollView(
               padding: EdgeInsets.all(AppUI.cardPad),
-              child: TrFormBody(key: _form, fields: widget.fields, initial: widget.initial, enabled: !_saving && !_deleting),
+              child: TrFormBody(key: _form, fields: widget.fields, initial: widget.initial, enabled: !_saving && !_deleting, sectionPanels: true),
             ),
           ),
           trFormFooter(
@@ -1173,23 +1220,29 @@ class TrRowAction {
   final String tooltip;
   final void Function(Map<String, dynamic> row) onTap;
 
-  /// The icon colour: each row button has its own (Edit is [AppColors.primary]).
+  /// The icon colour. Row buttons are teal like Edit, as on every other
+  /// module's lists (only Delete is red).
   final Color color;
-  const TrRowAction({required this.icon, required this.tooltip, required this.onTap, this.color = AppColors.ink2});
+  const TrRowAction({required this.icon, required this.tooltip, required this.onTap, this.color = AppColors.primary});
 
-  /// Documents (licence, permit, insurance, ...): blue on every transport screen.
-  static const documentsColor = AppColors.teal;
+  /// Documents (licence, permit, insurance, ...).
+  static const documentsColor = AppColors.primary;
 
-  /// Crew App Login (Transport Staff): purple.
-  static const crewLoginColor = AppColors.info;
+  /// Crew App Login (Transport Staff).
+  static const crewLoginColor = AppColors.primary;
 }
 
-/// A searchable table of one entity, with add and edit. Delete is in the
-/// edit dialog, not on the rows.
+/// A searchable table of one entity, with add, edit and delete -- laid out
+/// like the other modules' master lists: a count chip by the title, S NO.
+/// first, and an ACTION column (Edit teal, Delete red). Delete is also in the
+/// edit dialog.
 class TrPanel extends StatefulWidget {
   final String entity, pk;
   final String title, icon, noun;
   final String? subtitle;
+
+  /// The plural for the count chip ("4 vehicles"); [noun] + s when null.
+  final String? countLabel;
   final Map<String, dynamic> filter;
 
   /// Sent with every save, not shown on the form.
@@ -1227,6 +1280,7 @@ class TrPanel extends StatefulWidget {
     required this.icon,
     required this.noun,
     this.subtitle,
+    this.countLabel,
     this.filter = const {},
     this.fixed = const {},
     required this.columns,
@@ -1301,24 +1355,55 @@ class _TrPanelState extends State<TrPanel> {
     widget.onChanged?.call();
   }
 
-  Widget _iconButton(String icon, String tip, VoidCallback onTap, {Color color = AppColors.ink2}) => IconButton(
-        tooltip: tip,
-        visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-        onPressed: onTap,
-        icon: AppIcon(icon, size: 16, color: color),
+  /// Delete from the row's ACTION column: the same question and server call
+  /// as Delete in the edit dialog.
+  Future<void> _remove(Map<String, dynamic> row) async {
+    final id = trId(row[widget.pk]);
+    if (id == null) return;
+    final del = TrDelete('Delete this ${widget.noun}?', widget.deleteNote.isEmpty ? 'This cannot be undone.' : widget.deleteNote);
+    if (!await trAskDelete(context, del) || !mounted) return;
+    try {
+      final what = await (widget.source ?? TrSource.transport(widget.entity)).remove(id);
+      if (!mounted) return;
+      trSnack(context, TrEdit(id, deleted: what).message, AppColors.success);
+      await _load();
+      widget.onChanged?.call();
+    } catch (e) {
+      if (!mounted) return;
+      trSnack(context, AppText.couldNot('delete', friendlyError(e)), AppColors.error);
+    }
+  }
+
+  Widget _iconButton(String icon, String tip, VoidCallback onTap, {Color color = AppColors.primary}) => Tooltip(
+        message: tip,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6.r),
+          child: Padding(padding: EdgeInsets.all(5.w), child: AppIcon(icon, size: 16, color: color)),
+        ),
       );
 
-  double get _actionsWidth => 34.0 * (1 + widget.rowActions.length) + 8;
+  /// Edit + Delete, and the screen's own row buttons before them.
+  double get _actionsWidth => (34.0 * (2 + widget.rowActions.length) + 8).clamp(90.0, 400.0);
+
+  /// The plural on the count chip.
+  String get _countLabel {
+    final custom = widget.countLabel;
+    if (custom != null) return custom;
+    final n = widget.noun;
+    if (n.endsWith('y') && !RegExp(r'[aeiouAEIOU]y$').hasMatch(n)) return '${n.substring(0, n.length - 1)}ies';
+    if (RegExp(r'(s|x|ch|sh)$').hasMatch(n)) return '${n}es';
+    return '${n}s';
+  }
 
   Widget _table(List<Map<String, dynamic>> rows) {
+    final sNoWidth = 56.w;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Container(
-        height: 44.h,
-        padding: EdgeInsets.symmetric(horizontal: 12.w),
-        decoration: const BoxDecoration(color: AppColors.tableHeadBg, border: Border(bottom: BorderSide(color: AppColors.divider))),
+        padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 12.h),
+        decoration: AppUI.tableHeadBar.copyWith(border: const Border(bottom: BorderSide(color: AppColors.divider))),
         child: Row(children: [
+          SizedBox(width: sNoWidth, child: Text('S NO.', style: AppUI.tableHead)),
           for (final col in widget.columns)
             Expanded(
               flex: col.flex,
@@ -1327,7 +1412,7 @@ class _TrPanelState extends State<TrPanel> {
                 child: Text(col.label.toUpperCase(), textAlign: col.align, style: AppUI.tableHead),
               ),
             ),
-          SizedBox(width: _actionsWidth),
+          SizedBox(width: _actionsWidth, child: Text('ACTION', textAlign: TextAlign.center, style: AppUI.tableHead)),
         ]),
       ),
       Expanded(
@@ -1336,10 +1421,11 @@ class _TrPanelState extends State<TrPanel> {
           itemBuilder: (context, i) {
             final r = rows[i];
             return Container(
-              constraints: BoxConstraints(minHeight: 36.h),
-              padding: EdgeInsets.symmetric(horizontal: 12.w),
+              constraints: BoxConstraints(minHeight: 40.h),
+              padding: EdgeInsets.symmetric(horizontal: 16.w, vertical: 4.h),
               decoration: BoxDecoration(color: i.isEven ? Colors.white : AppColors.surface, border: const Border(bottom: BorderSide(color: AppColors.divider))),
               child: Row(children: [
+                SizedBox(width: sNoWidth, child: Text('${i + 1}', style: AppUI.cell)),
                 for (final col in widget.columns)
                   Expanded(
                     flex: col.flex,
@@ -1356,9 +1442,11 @@ class _TrPanelState extends State<TrPanel> {
                   ),
                 SizedBox(
                   width: _actionsWidth,
-                  child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                    for (final a in widget.rowActions) _iconButton(a.icon, a.tooltip, () => a.onTap(r), color: a.color),
-                    _iconButton('edit-2', 'Edit', () => _edit(r), color: AppColors.primary),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    for (final a in widget.rowActions) ...[_iconButton(a.icon, a.tooltip, () => a.onTap(r), color: a.color), SizedBox(width: 4.w)],
+                    _iconButton('edit-2', 'Edit', () => _edit(r)),
+                    SizedBox(width: 4.w),
+                    _iconButton('trash', AppText.delete, () => _remove(r), color: AppColors.error),
                   ]),
                 ),
               ]),
@@ -1379,6 +1467,7 @@ class _TrPanelState extends State<TrPanel> {
         icon: widget.icon,
         title: widget.title,
         subtitle: blocked ?? widget.subtitle,
+        badge: _loading || _error != null ? null : AppUI.chip('${_rows.length} ${_rows.length == 1 ? widget.noun : _countLabel}', AppStatus.info),
         trailing: [
           SizedBox(
             width: 220.w,
@@ -1394,8 +1483,13 @@ class _TrPanelState extends State<TrPanel> {
       ),
       SizedBox(height: 14.h),
       Expanded(
+        // The inner bordered table, as on the Master Data / Fee Master lists.
         child: Container(
-          decoration: AppUI.card(),
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(AppUI.controlRadius),
+            border: Border.all(color: AppColors.cardBorder),
+          ),
           clipBehavior: Clip.antiAlias,
           child: _loading
               ? const AppLoading()

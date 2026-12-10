@@ -120,7 +120,8 @@ class _TransportSetupScreenState extends State<TransportSetupScreen> {
       Expanded(
         child: SingleChildScrollView(
           padding: EdgeInsets.symmetric(vertical: AppUI.cardPad),
-          child: KeyedSubtree(key: ValueKey('setup-$_nonce'), child: TrFormBody(key: _form, fields: _fields, initial: s, enabled: !_saving)),
+          child: KeyedSubtree(
+              key: ValueKey('setup-$_nonce'), child: TrFormBody(key: _form, fields: _fields, initial: s, enabled: !_saving, sectionPanels: true)),
         ),
       ),
       AppFormFooter(
