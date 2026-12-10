@@ -1119,9 +1119,9 @@ class _AllotmentBoardState extends State<AllotmentBoard> {
 
   /// The width of the two side lists: Not Allotted, and In This Vehicle.
   static const double _sideW = 310;
-  static const _shell = Color(0xFFE2A93B);
-  static const _floor = Color(0xFFFFFBF1);
-  static const _glass = Color(0xFF557385);
+  static const _shell = AppColors.gold;
+  static const _floor = AppColors.card;
+  static const _glass = AppColors.ink2;
 
   /// A seat: the student on it (drag it back to the list, or to another
   /// vehicle), or Free. A seat past the vehicle's seats shows in red.
@@ -1616,8 +1616,8 @@ class VehiclePainter extends CustomPainter {
   final String type;
   const VehiclePainter({required this.type});
 
-  static const _body = Color(0xFFF4B740);
-  static const _edge = Color(0xFFCF8F1C);
+  static const _body = AppColors.gold;
+  static const _edge = AppColors.goldDark;
   static const _glass = Color(0xFF3E5A6B);
   static const _shine = Color(0xFF9DBACB);
   static const _tyre = Color(0xFF2B3238);

@@ -665,11 +665,12 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
       if (student == null) {
         errors['stuadmno'] = '${schoolTerm('Roll No.')} "$admRaw" does not match any student. Check the number and validate again';
       } else {
-        final clsRaw = _cellByKey(row, 'stuclass');
-        if (clsRaw != null && (student['stuclass'] ?? '').isNotEmpty
-            && norm(clsRaw) != norm(student['stuclass']!)) {
-          errors['stuclass'] = schoolTerm('Class "$clsRaw" does not match this student\'s class "${student['stuclass']}". Correct it and validate again');
-        }
+        // SECTION is deliberately NOT matched against the student's CURRENT
+        // section. A student may have been transferred to another section
+        // after (or before) the fee was collected, so the sheet's section is
+        // the one the demand belongs to, not where the student sits today —
+        // matching it would wrongly reject those rows. The section value is
+        // still used below to find the Class Fee Demand template by name.
         final courRaw = _cellByKey(row, 'courname');
         if (courRaw != null && (student['courname'] ?? '').isNotEmpty
             && norm(courRaw) != norm(student['courname']!)) {

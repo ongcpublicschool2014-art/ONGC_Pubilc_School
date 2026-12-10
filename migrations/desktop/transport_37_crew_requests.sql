@@ -1047,7 +1047,10 @@ END $$;
 --   LEAVE           APPLIED -> APPROVED | REJECTED. Approved: the answer
 --                   lists the trips already made on those days that have
 --                   the crew member (change them in Daily Trips); trips
---                   made later leave them out.
+--                   made later leave them out. APPROVED -> CANCELLED: the
+--                   office takes back a leave not over yet (with why).
+--                   Also from Daily Trips' Staff Leave tab (transport_40):
+--                   a LEAVE needs Crew Requests or Daily Trips.
 --   EXPENSE         PENDING -> APPROVED | REJECTED; APPROVED -> REIMBURSED.
 --   FUEL, SERVICE   PENDING -> VERIFIED | REJECTED.
 --   VEHICLE_CHANGE  REQUESTED -> APPROVED (with the vehicle) | REJECTED;
@@ -1065,8 +1068,9 @@ RETURNS jsonb LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'public', 'exten
 DECLARE c record; v_kind text; v_id bigint; v_day date; v_to text; v_rem text; v_sch text; v_now text; r record;
   v_alt bigint; a public.tr_vehicle; v_trips jsonb := '[]'; d record; v_n integer := 0; v_ids bigint[];
 BEGIN
-  SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Crew Requests']);
   v_kind := upper(COALESCE(p_row->>'kind', ''));
+  SELECT * INTO c FROM transport_core._ctx(p_token,
+    CASE WHEN v_kind = 'LEAVE' THEN ARRAY['Crew Requests', 'Daily Trips'] ELSE ARRAY['Crew Requests'] END);
   BEGIN
     v_id := NULLIF(p_row->>'id', '')::bigint;
     v_day := NULLIF(p_row->>'day', '')::date;
@@ -1087,8 +1091,15 @@ BEGIN
     EXECUTE format('SELECT l.status, l.staff_id, l.from_date, l.to_date FROM %I.tr_staff_leave l WHERE l.staff_leave_id = $1 AND l.inst_id = $2 FOR UPDATE', v_sch)
        INTO r USING v_id, c.ins;
     IF r.status IS NULL THEN RAISE EXCEPTION 'The leave was not found. Refresh and try again.'; END IF;
-    IF r.status <> 'APPLIED' THEN RAISE EXCEPTION 'This leave is already %.', lower(r.status); END IF;
-    IF v_to NOT IN ('APPROVED', 'REJECTED') THEN RAISE EXCEPTION 'Approve or reject the leave.'; END IF;
+    IF r.status = 'APPROVED' AND v_to = 'CANCELLED' THEN
+      -- taken back by the office: not a leave already over, and why (the crew member sees it)
+      IF r.to_date < transport_core._today() THEN RAISE EXCEPTION 'This leave is over: it stays as it was.'; END IF;
+      IF v_rem IS NULL THEN RAISE EXCEPTION 'Write why the leave is taken back: the crew member sees it.'; END IF;
+    ELSIF r.status <> 'APPLIED' THEN
+      RAISE EXCEPTION 'This leave is already %.', lower(r.status);
+    ELSIF v_to NOT IN ('APPROVED', 'REJECTED') THEN
+      RAISE EXCEPTION 'Approve or reject the leave.';
+    END IF;
     EXECUTE format('UPDATE %I.tr_staff_leave SET status = $2, decided_by = $3, decided_at = now(), decision_remarks = $4, updated_by = $3
                      WHERE staff_leave_id = $1', v_sch) USING v_id, v_to, c.usr, v_rem;
     IF v_to = 'APPROVED' THEN

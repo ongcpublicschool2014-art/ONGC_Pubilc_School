@@ -165,12 +165,21 @@ class AppUI {
   // ── page / card headers ────────────────────────────────────────────────
   /// Icon tile + Fraunces title with its short marigold underline + optional
   /// muted subtitle + trailing widgets.
-  static Widget cardHeader({required String icon, required String title, String? subtitle, List<Widget> trailing = const [], TextStyle? titleStyle}) => Row(children: [
+  /// [badge] (e.g. a count chip "4 VEHICLES") sits right after the title, as
+  /// on the Master Data and Fee Master list cards.
+  static Widget cardHeader({required String icon, required String title, String? subtitle, List<Widget> trailing = const [], TextStyle? titleStyle, Widget? badge}) => Row(children: [
         iconTile(icon),
         SizedBox(width: 12.w),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            Text(title, style: titleStyle ?? cardTitle, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (badge == null)
+              Text(title, style: titleStyle ?? cardTitle, maxLines: 2, overflow: TextOverflow.ellipsis)
+            else
+              Row(children: [
+                Flexible(child: Text(title, style: titleStyle ?? cardTitle, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                SizedBox(width: 10.w),
+                badge,
+              ]),
             titleRule(),
             if (subtitle != null) ...[SizedBox(height: 2.h), Text(subtitle, style: muted, maxLines: 2, overflow: TextOverflow.ellipsis)],
           ]),
