@@ -11,6 +11,7 @@ import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/pill_tab.dart';
+import 'staff_leave_panel.dart';
 import 'transport_master_panel.dart';
 import 'trip_exceptions_panel.dart';
 import 'trip_replace_dialog.dart';
@@ -29,7 +30,10 @@ import 'trip_riders_dialog.dart';
 /// vehicle runs it with its stops and riders (Replace, tr_trip_replace).
 /// The second tab, Day-wise Exceptions (TripExceptionsPanel), takes the
 /// students who will not travel on a day (absent, parent pickup), on the
-/// same day; the trips are loaded again when it changed them.
+/// same day; the trips are loaded again when it changed them. The third,
+/// Staff Leave (StaffLeavePanel, transport_40), is the leave of the crew:
+/// approved, rejected or added there, with the trips that still have the
+/// crew member, each opening its day here.
 class DailyTripsScreen extends StatefulWidget {
   /// The server calls; the tests give their own.
   final Future<Map<String, dynamic>> Function(String date)? loadDay;
@@ -50,6 +54,11 @@ class DailyTripsScreen extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(String date, List<Map<String, dynamic>> rows)? saveExceptions;
   final Future<int> Function(String date, int id)? removeException;
 
+  /// The Staff Leave tab's server calls (transport_40).
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic> filter)? loadLeave;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic> row)? saveLeave;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic> row)? decideLeave;
+
   /// Today; the computer's date when null.
   final DateTime? today;
 
@@ -68,6 +77,9 @@ class DailyTripsScreen extends StatefulWidget {
     this.loadExceptions,
     this.saveExceptions,
     this.removeException,
+    this.loadLeave,
+    this.saveLeave,
+    this.decideLeave,
     this.today,
   });
 
@@ -143,8 +155,10 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
   String? _error;
   String _query = '';
 
-  /// The open tab: false the trips, true Day-wise Exceptions.
-  bool _exceptionsTab = false;
+  /// The open tab: [_tabTrips], [_tabExceptions] (Day-wise Exceptions) or
+  /// [_tabLeave] (Staff Leave).
+  static const _tabTrips = 0, _tabExceptions = 1, _tabLeave = 2;
+  int _tab = _tabTrips;
 
   /// The trips as listed are out of date (another day chosen, or exceptions
   /// saved, on the Day-wise Exceptions tab): loaded again on coming back.
@@ -218,20 +232,31 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
     await _load();
   }
 
-  /// The trips, or Day-wise Exceptions (unsaved trip changes go first). Back
-  /// on the trips, they are loaded again if the exceptions changed them.
-  Future<void> _openTab(bool exceptions) async {
-    if (exceptions == _exceptionsTab || _busy) return;
-    if (exceptions && !await _discardOk()) return;
+  /// The trips, Day-wise Exceptions or Staff Leave (unsaved trip changes go
+  /// first). Back on the trips, they are loaded again if the other tab
+  /// changed them or chose another day.
+  Future<void> _openTab(int tab) async {
+    if (tab == _tab || _busy) return;
+    if (_tab == _tabTrips && !await _discardOk()) return;
     if (!mounted) return;
+    // a leave decided or added may have changed who is free on the trips
+    if (_tab == _tabLeave) _stale = true;
     setState(() {
-      _exceptionsTab = exceptions;
-      if (exceptions) _changes.clear();
+      _tab = tab;
+      if (tab != _tabTrips) _changes.clear();
     });
-    if (!exceptions && _stale) {
+    if (tab == _tabTrips && _stale) {
       _stale = false;
       await _load();
     }
+  }
+
+  /// Staff Leave: a trip on [day] still has a crew member on leave; the
+  /// trips of that day, to give it another crew.
+  Future<void> _openDay(DateTime day) async {
+    _date = DateTime(day.year, day.month, day.day);
+    _stale = true;
+    await _openTab(_tabTrips);
   }
 
   Future<void> _pickDate() async {
@@ -892,36 +917,54 @@ class _DailyTripsScreenState extends State<DailyTripsScreen> {
             key: const ValueKey('dt-tab-trips'),
             icon: 'calendar-tick',
             label: 'Daily Trips',
-            selected: !_exceptionsTab,
-            onTap: () => _openTab(false),
+            selected: _tab == _tabTrips,
+            onTap: () => _openTab(_tabTrips),
           ),
           SizedBox(width: PillTab.gap(context)),
           PillTab(
             key: const ValueKey('dt-tab-exceptions'),
             icon: 'calendar-remove',
             label: 'Day-wise Exceptions',
-            selected: _exceptionsTab,
-            onTap: () => _openTab(true),
+            selected: _tab == _tabExceptions,
+            onTap: () => _openTab(_tabExceptions),
+          ),
+          SizedBox(width: PillTab.gap(context)),
+          PillTab(
+            key: const ValueKey('dt-tab-leave'),
+            icon: 'profile-remove',
+            label: 'Staff Leave',
+            selected: _tab == _tabLeave,
+            onTap: () => _openTab(_tabLeave),
           ),
         ]),
         SizedBox(height: 14.h),
         Expanded(
-          child: _exceptionsTab
-              ? TripExceptionsPanel(
-                  key: const ValueKey('dt-exceptions'),
-                  today: widget.today,
-                  initialDate: _date,
-                  load: widget.loadExceptions,
-                  save: widget.saveExceptions,
-                  remove: widget.removeException,
-                  // the trips follow the day chosen there, and its changes
-                  onDateChanged: (d) {
-                    _date = d;
-                    _stale = true;
-                  },
-                  onSaved: () => _stale = true,
-                )
-              : _tripsTab(),
+          child: switch (_tab) {
+            _tabExceptions => TripExceptionsPanel(
+                key: const ValueKey('dt-exceptions'),
+                today: widget.today,
+                initialDate: _date,
+                load: widget.loadExceptions,
+                save: widget.saveExceptions,
+                remove: widget.removeException,
+                // the trips follow the day chosen there, and its changes
+                onDateChanged: (d) {
+                  _date = d;
+                  _stale = true;
+                },
+                onSaved: () => _stale = true,
+              ),
+            _tabLeave => StaffLeavePanel(
+                key: const ValueKey('dt-leave'),
+                today: widget.today,
+                load: widget.loadLeave,
+                save: widget.saveLeave,
+                decide: widget.decideLeave,
+                // a decision can change who is free; a trip still with a crew member on leave opens its day
+                onOpenDay: _openDay,
+              ),
+            _ => _tripsTab(),
+          },
         ),
       ]),
     );
