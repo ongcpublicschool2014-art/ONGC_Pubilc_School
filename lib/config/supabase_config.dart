@@ -38,6 +38,15 @@ class SupabaseConfig {
   static String url = _defaultUrl;
   static String anonKey = _defaultAnonKey;
 
+  /// Optional MapTiler tile-key OVERRIDE for the Live Tracking map. Normally the
+  /// key comes from the school's own database (tr_settings.map_tile_key, returned
+  /// by tr_vehicle_live) — the release ships no config.json and bakes in nothing.
+  /// This is only an escape hatch: a `config.json` ("mapTilerKey": "...") or a
+  /// `--dart-define=MAPTILER_KEY=...` on a test build. Empty here (the usual
+  /// case) just means the server key is used, or plain OpenStreetMap if neither.
+  static const String _defaultMapTilerKey = String.fromEnvironment('MAPTILER_KEY', defaultValue: '');
+  static String mapTilerKey = _defaultMapTilerKey;
+
   /// Where the active values came from — 'default (compiled-in)' or the
   /// config.json path. Handy for a debug log / an About screen.
   static String source = 'default (compiled-in)';
@@ -102,6 +111,10 @@ class SupabaseConfig {
         if (!f.existsSync()) continue;
         final data = jsonDecode(await f.readAsString());
         if (data is! Map) continue;
+        // Map key is independent of the Supabase values: honour it from any
+        // readable config.json, even one that doesn't switch the project.
+        final mk = data['mapTilerKey']?.toString().trim();
+        if (mk != null && mk.isNotEmpty) mapTilerKey = mk;
         final u = (data['supabaseUrl'] ?? data['url'])?.toString().trim();
         final k = (data['supabaseAnonKey'] ?? data['anonKey'] ?? data['key'])?.toString().trim();
         if (u != null && u.isNotEmpty && k != null && k.isNotEmpty) {

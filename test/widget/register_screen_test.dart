@@ -35,6 +35,13 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  /// Picks [name] in the authorized person's Designation dropdown.
+  Future<void> pickDesignation(WidgetTester t, String name) async {
+    await tap(t, 'register-designation');
+    await t.tap(find.text(name).last);
+    await t.pumpAndSettle();
+  }
+
   /// Step 1 filled in, with the licence checked by a fake server.
   Future<void> fillSchool(WidgetTester t) async {
     SupabaseService.debugVerifyLicenseKey = (k) async => k == 'FITTEST-1'
@@ -48,6 +55,9 @@ void main() {
     await type(t, 'register-code', 'DEMO01');
     await type(t, 'register-email', 'office@demo.edu.in');
     await type(t, 'register-mobile', '9840011001');
+    // required since 2026-12-01 ("authorised and designation mandatory")
+    await type(t, 'register-authorized', 'R. KUMAR');
+    await pickDesignation(t, 'Correspondent');
   }
 
   for (final size in const [Size(1366, 768), Size(1920, 1080)]) {
@@ -138,9 +148,10 @@ void main() {
     final y = now.month >= 4 ? now.year : now.year - 1;
     expect(t.widget<TextFormField>(find.byKey(const ValueKey('register-year-label'))).controller!.text, '$y-${y + 1}');
     expect(find.text('365 days, June $y to May ${y + 1}'), findsOneWidget);
-    await type(t, 'register-year-label', '2026-2028');
-    expect(find.text('Use the form 2026-2027'), findsOneWidget);
-    await type(t, 'register-year-label', '$y-${y + 1}');
+    // user, 2026-12-01: "year label cannot edit" -- it is set from the start date
+    final label = t.widget<TextFormField>(find.byKey(const ValueKey('register-year-label')));
+    expect(label.enabled, isFalse);
+    expect(find.text('Set from the start date'), findsOneWidget);
     await tap(t, 'register-next');
     expect(find.text('Step 4 of 4'), findsOneWidget);
     expect(find.text('The school\'s Admin signs in on the Institution tab. The Super Admin has its own login, given on the first screen.'), findsOneWidget);
@@ -174,6 +185,9 @@ void main() {
         'insmobno': '9840011001',
         'insaddress1': 'MAIN ROAD',
         'inspincode': '605001',
+        'insautusername': 'R. KUMAR',
+        // a word the list does not have stays as the school's own
+        'insdesignation': 'Founder',
         'it_id': 1,
       }),
     );
@@ -184,9 +198,63 @@ void main() {
     expect(find.byKey(const ValueKey('register-licence')), findsNothing);
     expect(t.widget<TextFormField>(find.byKey(const ValueKey('register-code'))).enabled, isFalse);
     expect(t.widget<TextFormField>(find.byKey(const ValueKey('register-short'))).enabled, isFalse);
+    expect(find.descendant(of: find.byKey(const ValueKey('register-designation')), matching: find.text('Founder')), findsOneWidget);
     await tap(t, 'register-step-2');
     expect(find.text('Step 3 of 3'), findsOneWidget);
     expect(t.widget<TextFormField>(find.byKey(const ValueKey('register-year-label'))).enabled, isFalse);
     expect(find.text('Update School'), findsOneWidget);
+  });
+
+  // user, 2026-12-01: "designation drop down", "authorised and designation mandatory"
+  testWidgets('step 1 needs the authorized person and a designation picked from the list', (t) async {
+    await open(t);
+    await t.pumpAndSettle();
+    SupabaseService.debugVerifyLicenseKey = (k) async => {'valid': true, 'message': 'Activation code verified'};
+    addTearDown(() => SupabaseService.debugVerifyLicenseKey = null);
+    await type(t, 'register-licence-code', 'FITTEST-1');
+    await tap(t, 'register-licence-check');
+    await type(t, 'register-name', 'DEMO SCHOOL');
+    await type(t, 'register-short', 'DEMO');
+    await type(t, 'register-code', 'DEMO01');
+    await type(t, 'register-email', 'office@demo.edu.in');
+    await type(t, 'register-mobile', '9840011001');
+    expect(find.text('Authorized Person *'), findsOneWidget);
+    expect(find.text('Designation *'), findsOneWidget);
+    await tap(t, 'register-next');
+    expect(find.text('Step 1 of 4'), findsOneWidget, reason: 'neither given');
+    expect(find.text('Authorized person is required'), findsOneWidget);
+    expect(find.text('Select a designation'), findsOneWidget);
+    await type(t, 'register-authorized', 'R. KUMAR');
+    await tap(t, 'register-designation');
+    for (final d in ['Correspondent', 'Chairman', 'Secretary', 'Managing Trustee', 'Principal']) {
+      expect(find.text(d), findsWidgets);
+    }
+    await t.tap(find.text('Secretary').last);
+    await t.pumpAndSettle();
+    await tap(t, 'register-next');
+    expect(find.text('Step 2 of 4'), findsOneWidget);
+  });
+
+  // user, 2026-12-01: "Could not send request" on a new project (no Edge
+  // Functions there yet): the details are handed over to email instead
+  testWidgets('Ask FIT School: when the request cannot go, the details to email or copy', (t) async {
+    await open(t);
+    await t.pumpAndSettle();
+    await type(t, 'register-name', 'TBS');
+    await type(t, 'register-code', '123');
+    await type(t, 'register-email', 'tbs@gmail.com');
+    await type(t, 'register-mobile', '8838098176');
+    await type(t, 'register-authorized', 'Santhosh');
+    await pickDesignation(t, 'Correspondent');
+    await tap(t, 'register-licence-request');
+    expect(find.byKey(const ValueKey('register-ask-office')), findsOneWidget);
+    expect(find.textContaining('Contact: Santhosh (Correspondent)'), findsOneWidget);
+    expect(find.textContaining('Mobile: 8838098176'), findsOneWidget);
+    expect(find.byKey(const ValueKey('register-ask-email')), findsOneWidget);
+    expect(find.byKey(const ValueKey('register-ask-copy')), findsOneWidget);
+    expect(find.textContaining('Could not send request'), findsNothing);
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('register-ask-office')), findsNothing);
   });
 }

@@ -30,7 +30,7 @@ class ClassConcessionPanel extends StatefulWidget {
 class _Rate {
   final Map<String, dynamic> line; // term, feetype, fee_id, sem_id, feeamount
   final TextEditingController amt = TextEditingController();
-  int nob = 3, bgb = 3, dhb = 3;
+  int nob = 3, bgb = 3;
   String type = 'A'; // 'A' rupees, 'P' percent of each student's own fee
   _Rate(this.line);
   bool get arrear => '${line['seqtype']}' == 'ARREAR';
@@ -136,7 +136,6 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
           rate.type = '${s.first['type'] ?? 'A'}' == 'P' ? 'P' : 'A';
           rate.nob = _id(s.first['nob']) ?? 3;
           rate.bgb = _id(s.first['bgb']) ?? 3;
-          rate.dhb = _id(s.first['dhb']) ?? 3;
         }
         _rates.add(rate);
       }
@@ -176,7 +175,9 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
                 'type': r.type,
                 'nob': r.nob,
                 'bgb': r.bgb,
-                'dhb': r.dhb,
+                // No Day / Hostel choice on this screen (user, 2026-12-08):
+                // every rate is for day scholars and hostellers alike.
+                'dhb': 3,
               },
         ],
       });
@@ -205,7 +206,7 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
         _snack(
             _withCat == 0
                 ? 'No student of this ${schoolTerm('class')} has this concession category.'
-                : 'No student of this category fits these lines -- check the New/Old, Boy/Girl and Day/Hostel choices.',
+                : 'No student of this category fits these lines -- check the New/Old and Boy/Girl choices.',
             AppColors.warning);
       }
     } catch (e) {
@@ -476,8 +477,6 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
           _hw('New / Old', 120.w),
           SizedBox(width: 8.w),
           _hw('Boy / Girl', 120.w),
-          SizedBox(width: 8.w),
-          _hw('Day / Hostel', 120.w),
         ]),
         rows: [
           if (_rates.isEmpty)
@@ -551,8 +550,6 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
           _flag(r.nob, (x) => r.nob = x, const ['New', 'Old']),
           SizedBox(width: 8.w),
           _flag(r.bgb, (x) => r.bgb = x, const ['Boy', 'Girl']),
-          SizedBox(width: 8.w),
-          _flag(r.dhb, (x) => r.dhb = x, const ['Day Scholar', 'Hosteller']),
         ]),
       );
 

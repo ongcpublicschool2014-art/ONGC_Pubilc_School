@@ -330,13 +330,14 @@ class _ConcessionApprovalScreenState extends State<ConcessionApprovalScreen> {
           AppUI.th('STUDENT', flex: 4),
           AppUI.th(schoolTerm('CLASS'), flex: 2),
           AppUI.th('CATEGORY', flex: 3),
-          AppUI.th('TYPE', flex: 3),
+          // room for "REGULAR · WHOLE SECTION" (it was cut off at flex 3)
+          AppUI.th('TYPE', flex: 4),
           AppUI.th('CONCESSION', flex: 2, align: TextAlign.right),
           // the same gap the rows leave after the amount ("CONCESSIONREJECTED BY")
           SizedBox(width: 12.w),
           AppUI.th(pending ? 'ASKED BY' : (_status == 'A' ? 'APPROVED BY' : 'REJECTED BY'), flex: 2),
           // the reason gets more room than a number or the buttons
-          AppUI.th(pending ? 'ACTION' : (_status == 'A' ? 'CONCESSION NO.' : 'REASON'), flex: _status == 'R' ? 5 : 3,
+          AppUI.th(pending ? 'ACTION' : (_status == 'A' ? 'CONCESSION NO.' : 'REASON'), flex: _status == 'R' ? 5 : 2,
               align: pending ? TextAlign.center : TextAlign.left),
         ]),
       ),
@@ -384,17 +385,22 @@ class _ConcessionApprovalScreenState extends State<ConcessionApprovalScreen> {
             Expanded(flex: 2, child: Text('${r['stuclass'] ?? '-'}', style: AppUI.cell)),
             Expanded(flex: 3, child: Text('${r['contype'] ?? '-'}', style: AppUI.cell, overflow: TextOverflow.ellipsis)),
             Expanded(
-              flex: 3,
+              flex: 4,
+              // the whole stamp, shrunk to fit on a narrow screen rather than cut
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: AppUI.chip(_typeText(r), '${r['seqtype']}' == 'ARREAR' ? AppStatus.warning : AppStatus.info),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: AppUI.chip(_typeText(r), '${r['seqtype']}' == 'ARREAR' ? AppStatus.warning : AppStatus.info),
+                ),
               ),
             ),
             Expanded(flex: 2, child: Text(_inr(_num(r['totalconcession'])), style: AppUI.money, textAlign: TextAlign.right)),
             SizedBox(width: 12.w),
             Expanded(flex: 2, child: Text('${(pending ? r['requestedby'] : r['decidedby']) ?? '-'}', style: AppUI.cell, overflow: TextOverflow.ellipsis)),
             Expanded(
-              flex: _status == 'R' ? 5 : 3,
+              flex: _status == 'R' ? 5 : 2,
               child: pending
                   ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Tooltip(

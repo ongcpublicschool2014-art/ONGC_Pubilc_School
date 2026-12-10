@@ -123,6 +123,34 @@ const Map<String, List<String>> kSectionMeta = {
   'GENERAL': ['notification', 'General'],
 };
 
+/// Sidebar headings (user, 2026-12-09: "group the menus"): related sections
+/// sit together under a small heading, in this order. Display only -- the
+/// section names and the item labels (permission keys) are unchanged, and a
+/// heading whose sections are all hidden (role, module control, college) is
+/// not shown. An empty title = no heading (Dashboard on top). A section not
+/// listed here goes last, in [kAppNavItems] order.
+const List<(String, List<String>)> kMenuGroups = [
+  ('', ['MAIN MENU']),
+  ('Students', ['ADMISSION', 'STUDENTS', 'ATTENDANCE', 'TC']),
+  ('Accounts', ['FEES', 'REPORTS', 'BANKING']),
+  ('Staff & Transport', ['STAFF', 'TRANSPORT']),
+  ('Administration', ['SETUP', 'GENERAL']),
+];
+
+/// Which [kMenuGroups] entry holds [section]; kMenuGroups.length if none.
+int menuGroupOf(String section) {
+  for (var g = 0; g < kMenuGroups.length; g++) {
+    if (kMenuGroups[g].$2.contains(section)) return g;
+  }
+  return kMenuGroups.length;
+}
+
+/// Sidebar sort key of [section]: its heading first, then its place under it.
+int menuSectionRank(String section) {
+  final g = menuGroupOf(section);
+  return g == kMenuGroups.length ? 1 << 20 : g * 100 + kMenuGroups[g].$2.indexOf(section);
+}
+
 /// Icon of each sidebar group ([AppNavItem.group]).
 const Map<String, String> kNavGroupIcons = {
   'Collection': 'wallet-money',
@@ -136,17 +164,19 @@ const Map<String, String> kNavGroupIcons = {
 const List<AppNavItem> kAppNavItems = [
   AppNavItem('element-3', 'Dashboard', section: 'MAIN MENU'),
 
-  // ADMISSION — enrolling and placing students.
+  // ADMISSION — enrolling and placing students, in workflow order (user,
+  // 2026-12-03 "reorder admission module"): the two ways to admit, placing in
+  // sections, admission numbers and government IDs, then mid-year transfers.
   AppNavItem('profile-add', 'Admission', title: 'Admission Entry', section: 'ADMISSION', adminOnly: true),
-  // Places admissions saved without a class (Fast Admission) and moves them
-  // into students. School: "Section Allocation" via navTitle.
-  AppNavItem('task-square', 'Class Allocation', section: 'ADMISSION', adminOnly: true),
-  // School only: a pre-admission placed in its standard gets its section here,
-  // once the principal approves (school_preadmission_standard.sql).
   AppNavItem('flash', 'Fast Admission', section: 'ADMISSION', adminOnly: true),
-  AppNavItem('ranking', 'Course Transfer', title: 'Student Transfer', section: 'ADMISSION', adminOnly: true),
+  // Places admissions saved without a class and moves them into students.
+  // School: "Section Allocation" via navTitle; a pre-admission placed in its
+  // standard gets its section here, once the principal approves
+  // (school_preadmission_standard.sql).
+  AppNavItem('task-square', 'Class Allocation', section: 'ADMISSION', adminOnly: true),
   AppNavItem('tag', 'New Roll Number', title: 'New Register Number', section: 'ADMISSION', adminOnly: true),
   AppNavItem('note-1', 'EMIS / UMIS', section: 'ADMISSION', adminOnly: true),
+  AppNavItem('ranking', 'Course Transfer', title: 'Student Transfer', section: 'ADMISSION', adminOnly: true),
 
   // STUDENTS
   AppNavItem('people', 'Students', title: 'Student Details', section: 'STUDENTS', adminOnly: true),
@@ -218,6 +248,9 @@ const List<AppNavItem> kAppNavItems = [
   // or crew, cancel it, and enter who boarded. Its Day-wise Exceptions tab:
   // students who will not travel on a day (absent, parent pickup).
   AppNavItem('calendar-tick', 'Daily Trips', section: 'TRANSPORT', adminOnly: true),
+  // Where every bus is now, on a map (transport_41): their latest GPS
+  // position and state (moving / stopped / offline).
+  AppNavItem('routing-2', 'Live Tracking', section: 'TRANSPORT', adminOnly: true),
   // The text of each transport alert (bus arriving, boarded, trip cancelled
   // ...) by channel (SMS / WhatsApp / push / email) and language.
   AppNavItem('notification-bing', 'Notification Templates', section: 'TRANSPORT', adminOnly: true),
@@ -227,7 +260,8 @@ const List<AppNavItem> kAppNavItems = [
 
   // Sidebar order (user, 2026-11-13, "daily work first"): Dashboard,
   // Admission, Student Details, Fees, Transfer Certificate, Reports,
-  // Banking, Setup, General. Sections show in the order they first appear here.
+  // Banking, Setup, General. Since 2026-12-09 the sidebar shows sections in
+  // [kMenuGroups] order, under their headings.
   // TC -- its own module, as the old product (PsTc.dll): issue the TC,
   // fill the certificate, approve it, print it on the school's own Word
   // format. 'Transfer Certificate' keeps its label (role grants are by label).

@@ -1,3 +1,27 @@
+# FIT School: a new school's server side, in one file
+
+Every school has its own Supabase project. After its database is built
+(`school_complete_setup.sql`), the Edge Functions and their keys go on with
+ONE file: double-click `supabase\deploy_school_functions.cmd` (or run it with
+the project: `supabase\deploy_school_functions.cmd <project-ref>`).
+
+It asks for the project (ref or `https://<ref>.supabase.co` address), signs
+in to Supabase the first time on a PC (browser; the account that owns the
+schools' projects), installs all 14 functions, sends the keys and checks that
+every function answers. About 1-2 minutes; safe to run again. It does not
+touch the database. Needs the Supabase CLI on the PC.
+
+Keys: the PC-code key is read from the app (`lib/config/device_code_key.dart`).
+The SMS account for Forgot Password is asked once and kept in
+`scripts\secrets.env` (git never takes it) for the next school. Email
+(RESEND), GPS and old Paytm keys are sent only if filled in that file. The
+licence / PC-code requests fall back to the school's own email, so no email
+key is needed. The parent app's OTP SMS account is in the database
+(`parent_sms_setup`), not a key. Try it without installing anything:
+`set FIT_DRYRUN=1` first.
+
+The older notes below are from the college app (EduCore360).
+
 # Deployment scripts
 
 Helpers for getting the Supabase side of EduCore360 set up on a brand-new

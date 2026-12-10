@@ -48,6 +48,7 @@ import '../attendance/leave_outpass_screen.dart';
 import '../transport/trip_schedules_screen.dart';
 import '../transport/duty_roster_screen.dart';
 import '../transport/daily_trips_screen.dart';
+import '../transport/live_tracking_screen.dart';
 import '../transport/crew_requests_screen.dart';
 import '../transport/notification_templates_screen.dart';
 import '../transport/student_enrollment_screen.dart';
@@ -87,6 +88,7 @@ import '../admission/admission_master_screen.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/student_avatar.dart';
+import '../../widgets/menu_parts.dart';
 import '../../widgets/update_dialog.dart';
 import '../../utils/friendly_error.dart';
 import '../../services/pending_collection_sweep.dart';
@@ -686,6 +688,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       groupedIndices[section]!.add(i);
     }
+    // Sections in heading order (kMenuGroups); ties keep their first-seen order.
+    final firstSeen = {for (var i = 0; i < orderedSections.length; i++) orderedSections[i]: i};
+    orderedSections.sort((a, b) {
+      final c = menuSectionRank(a).compareTo(menuSectionRank(b));
+      return c != 0 ? c : firstSeen[a]!.compareTo(firstSeen[b]!);
+    });
+    // Starts a new heading: the first section, or one in another group.
+    bool newGroup(int s) => s == 0 || menuGroupOf(orderedSections[s]) != menuGroupOf(orderedSections[s - 1]);
+    // The heading to draw above section [s], if it starts a titled group.
+    String? headingOf(int s) {
+      if (!newGroup(s)) return null;
+      final g = menuGroupOf(orderedSections[s]);
+      final title = g < kMenuGroups.length ? kMenuGroups[g].$1 : '';
+      return title.isEmpty ? null : title;
+    }
 
     final hPad = collapsed
         // Fixed (non-.w) inside the fixed 78px rail — scaled units overflow it.
@@ -824,11 +841,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   for (var s = 0; s < orderedSections.length; s++) ...[
                     if (collapsed) ...[
-                      // Icon-only sidebar: keep the flat grouped layout.
-                      SizedBox(height: s == 0 ? 4.h : 18.h),
+                      // Icon-only sidebar: keep the flat grouped layout; a
+                      // short line stands in for each heading.
+                      if (s == 0)
+                        SizedBox(height: 4.h)
+                      else if (newGroup(s))
+                        _collapsedGroupLine()
+                      else
+                        SizedBox(height: 8.h),
                       for (final idx in groupedIndices[orderedSections[s]]!)
                         _buildNavTile(context, idx, collapsed),
-                    ] else if (orderedSections[s] == 'MAIN MENU' ||
+                    ] else ...[
+                    // The heading over a run of related sections (kMenuGroups).
+                    if (headingOf(s) != null) _buildMenuGroupHeading(headingOf(s)!, first: s == 0),
+                    if (orderedSections[s] == 'MAIN MENU' ||
                         groupedIndices[orderedSections[s]]!.length < 2) ...[
                       // Standalone items — no group header. Applies to MAIN MENU
                       // (Dashboard) and to any section holding a single item:
@@ -865,6 +891,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ] else ...[
                       // A closed group: just its header; tapping opens it.
                       _buildSectionHeader(context, orderedSections[s]),
+                    ],
                     ],
                   ],
                   SizedBox(height: 16.h),
@@ -960,6 +987,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  /// A heading over related sections (kMenuGroups): small spaced capitals in
+  /// the muted menu colour, then a hairline to the edge. Not clickable.
+  Widget _buildMenuGroupHeading(String title, {bool first = false}) => Padding(
+        key: ValueKey('nav-heading-$title'),
+        padding: EdgeInsets.only(left: 10.w, right: 4.w, top: first ? 4.h : 12.h, bottom: 7.h),
+        child: Row(children: [
+          Text(
+            title.toUpperCase(),
+            maxLines: 1,
+            style: TextStyle(fontSize: 10.sp, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: AppColors.menuMuted),
+          ),
+          SizedBox(width: 8.w),
+          const Expanded(child: Divider(height: 1, thickness: 1, color: AppColors.menuBorder)),
+        ]),
+      );
+
+  /// In the icon-only sidebar a short line stands in for a group heading.
+  Widget _collapsedGroupLine() => const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Divider(height: 1, thickness: 1, color: AppColors.menuBorder),
+      );
+
   /// Collapsible section header (Admin / Admission / Students / Fees / General).
   /// Tapping toggles the group's items. Highlights when it holds the active
   /// page but is collapsed, so the user still sees where they are.
@@ -973,7 +1022,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final highlight = containsSelected;
     return Padding(
       padding: EdgeInsets.only(bottom: inTray ? 0 : 7.h),
-      child: _MenuHover(builder: (hovered) => Material(
+      child: MenuHover(builder: (hovered) => Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
@@ -1001,7 +1050,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             child: Row(
               children: [
-                _MenuIconTile(
+                MenuIconTile(
                   icon: icon,
                   tone: AppColors.menuTone(section),
                   size: 30.w,
@@ -1116,7 +1165,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _navRail(false),
           SizedBox(width: 2.w),
           Expanded(
-            child: _MenuHover(builder: (hovered) => Material(
+            child: MenuHover(builder: (hovered) => Material(
               color: Colors.transparent,
               child: InkWell(
                 key: ValueKey('nav-group-$key'),
@@ -1250,7 +1299,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final iconSize = (MediaQuery.of(context).size.width <= 1366 ? 18.sp : 20.sp) - (sub ? 3 : 0);
 
-    final content = _MenuHover(builder: (hovered) => Builder(builder: (tileCtx) => Material(
+    final content = MenuHover(builder: (hovered) => Builder(builder: (tileCtx) => Material(
             color: Colors.transparent,
             child: InkWell(
               // Mouse-only: never take keyboard focus, so Tab in a form never
@@ -1313,7 +1362,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       // Top-level rows: the group's coloured icon tile. Fixed
                       // size when collapsed so tile + padding always fit the
                       // 78px rail (avoids a RenderFlex overflow).
-                      _MenuIconTile(
+                      MenuIconTile(
                         icon: item.unselectedIcon ?? item.icon,
                         tone: AppColors.menuTone(item.section),
                         size: collapsed ? 36.0 : 30.w,
@@ -1828,7 +1877,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Screens that manage their own scroll and need full bounded height
   bool _isFullHeightScreen() {
     final label = _navItems[_selectedNavIndex].label;
-    return label == 'Dashboard' || label == 'Students' || label == 'Fee Demand' || label == 'Fee Demand Import' || label == 'Fee Collection' || label == 'Student Ledger' || label == 'Fee Demand Approval' || label == 'Transactions' || label == 'Users' || label == 'Notices' || label == 'Notifications' || label == 'Master Data' || label == 'Bank Reconciliation' || label == 'Bank Accounts' || label == 'Reports' || label == 'Daily Collection' || label == 'Pending Payment' || label == 'Pending Details' || label == 'Consolidated Status' || label == 'Consolidated Summary' || label == 'Receiptwise Report' || label == 'Receiptwise Abstract' || label == 'Datewise Abstract' || label == 'DCB Statement' || label == 'Division Summary' || label == 'Fee Matrix' || label == 'Pending Fee Report' || label == 'Advance Reconciliation Report' || label == 'TC Certificate' || label == 'TC Approval' || label == 'TC Print' || label == 'TC Format' || label == 'DCB Register' || label == 'Advance Register' || label == 'Admission Register' || label == 'TC Report' || label == 'Transport Setup' || label == 'Routes & Stops' || label == 'Vehicles' || label == 'Transport Staff' || label == 'Staff' || label == 'Attendance Entry' || label == 'Leave & Out-pass' || label == 'Attendance Report' || label == 'Attendance Setup' || label == 'Trip Schedules' || label == 'Duty Roster' || label == 'Student Enrollment' || label == 'Vehicle Allotment' || label == 'Stage Fees' || label == 'Admission' || label == 'Fast Admission' || label == 'Class Allocation' || label == 'Allot Section' || label == 'Course Transfer' || label == 'Transfer Certificate' || label == 'New Roll Number' || label == 'EMIS / UMIS' || label == 'Admission Master' || label == 'Fee Master' || label == 'Fee Concession' || label == 'Concession Approval' || label == 'Fee Refund' || label == 'Fee Cancel Receipt' || label == 'Misc Collection' || label == 'Advance Collection' || label == 'Advance Fee Collection' || label == 'Advance Adjustment' || label == 'Year End Process' || label == 'Payment Gateways' || label == 'Fee Collection Import' || label == 'Roles & Access' || label == 'Daily Trips' || label == 'Notification Templates' || label == 'Crew Requests' || label == kSequenceMenu;
+    return label == 'Dashboard' || label == 'Students' || label == 'Fee Demand' || label == 'Fee Demand Import' || label == 'Fee Collection' || label == 'Student Ledger' || label == 'Fee Demand Approval' || label == 'Transactions' || label == 'Users' || label == 'Notices' || label == 'Notifications' || label == 'Master Data' || label == 'Bank Reconciliation' || label == 'Bank Accounts' || label == 'Reports' || label == 'Daily Collection' || label == 'Pending Payment' || label == 'Pending Details' || label == 'Consolidated Status' || label == 'Consolidated Summary' || label == 'Receiptwise Report' || label == 'Receiptwise Abstract' || label == 'Datewise Abstract' || label == 'DCB Statement' || label == 'Division Summary' || label == 'Fee Matrix' || label == 'Pending Fee Report' || label == 'Advance Reconciliation Report' || label == 'TC Certificate' || label == 'TC Approval' || label == 'TC Print' || label == 'TC Format' || label == 'DCB Register' || label == 'Advance Register' || label == 'Admission Register' || label == 'TC Report' || label == 'Transport Setup' || label == 'Routes & Stops' || label == 'Vehicles' || label == 'Transport Staff' || label == 'Staff' || label == 'Attendance Entry' || label == 'Leave & Out-pass' || label == 'Attendance Report' || label == 'Attendance Setup' || label == 'Trip Schedules' || label == 'Duty Roster' || label == 'Student Enrollment' || label == 'Vehicle Allotment' || label == 'Stage Fees' || label == 'Admission' || label == 'Fast Admission' || label == 'Class Allocation' || label == 'Allot Section' || label == 'Course Transfer' || label == 'Transfer Certificate' || label == 'New Roll Number' || label == 'EMIS / UMIS' || label == 'Admission Master' || label == 'Fee Master' || label == 'Fee Concession' || label == 'Concession Approval' || label == 'Fee Refund' || label == 'Fee Cancel Receipt' || label == 'Misc Collection' || label == 'Advance Collection' || label == 'Advance Fee Collection' || label == 'Advance Adjustment' || label == 'Year End Process' || label == 'Payment Gateways' || label == 'Fee Collection Import' || label == 'Roles & Access' || label == 'Daily Trips' || label == 'Live Tracking' || label == 'Notification Templates' || label == 'Crew Requests' || label == kSequenceMenu;
   }
 
   /// Which tab a sidebar sub-item opens, resolved by LABEL.
@@ -1934,6 +1983,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (selectedMenu == 'Trip Schedules') return const TripSchedulesScreen();
     if (selectedMenu == 'Duty Roster') return const DutyRosterScreen();
     if (selectedMenu == 'Daily Trips') return const DailyTripsScreen();
+    if (selectedMenu == 'Live Tracking') return const LiveTrackingScreen();
     if (selectedMenu == 'Notification Templates') return const NotificationTemplatesScreen();
     if (selectedMenu == 'Crew Requests') return const CrewRequestsScreen();
     if (selectedMenu == 'Student Enrollment') return const StudentEnrollmentScreen();
@@ -2126,75 +2176,6 @@ class _DashedLinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DashedLinePainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// Tells a menu row whether the mouse is on it, so the row can lift onto a
-/// card. Kept per row: hovering never rebuilds the whole dashboard.
-class _MenuHover extends StatefulWidget {
-  final Widget Function(bool hovered) builder;
-  const _MenuHover({required this.builder});
-
-  @override
-  State<_MenuHover> createState() => _MenuHoverState();
-}
-
-class _MenuHoverState extends State<_MenuHover> {
-  bool _on = false;
-
-  @override
-  Widget build(BuildContext context) => MouseRegion(
-        onEnter: (_) => setState(() => _on = true),
-        onExit: (_) => setState(() => _on = false),
-        child: widget.builder(_on),
-      );
-}
-
-/// The coloured icon tile in front of a top-level menu row: a soft tile in
-/// the group's colour, filled solid under the mouse, and a light glassy
-/// tile on the teal pill of the open page.
-class _MenuIconTile extends StatelessWidget {
-  final String icon;
-  final Color tone;
-  final double size;
-  final double iconSize;
-  final bool active;
-  final bool hovered;
-
-  const _MenuIconTile({
-    required this.icon,
-    required this.tone,
-    required this.size,
-    required this.iconSize,
-    required this.active,
-    required this.hovered,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final filled = active || hovered;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: active
-            ? AppColors.onPrimary.withValues(alpha: 0.16)
-            : (hovered ? tone : tone.withValues(alpha: 0.12)),
-        borderRadius: BorderRadius.circular(size * 0.3),
-        border: Border.all(
-          color: active ? AppColors.onPrimary.withValues(alpha: 0.28) : tone.withValues(alpha: hovered ? 0 : 0.18),
-        ),
-      ),
-      child: AppIcon(
-        icon,
-        style: AppIconStyle.linear,
-        size: iconSize,
-        color: filled ? AppColors.onPrimary : tone,
-      ),
-    );
-  }
 }
 
 /// The dashed tree line in the sidebar that links a group's sub-items.

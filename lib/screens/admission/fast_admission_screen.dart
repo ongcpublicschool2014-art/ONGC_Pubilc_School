@@ -19,8 +19,11 @@ import '../../widgets/focusable_tap.dart';
 import '../../widgets/app_dropdown_field.dart';
 
 /// Fast Admission — spreadsheet-style bulk entry. Each row is a quick admission
-/// captured into public.admission (PENDING); allocate classes later in the
-/// Class Allocation screen. Supports register-sequence auto-numbering.
+/// captured into public.admission and placed straight into the class picked
+/// on the row (school too since 2026-12-02, user: "make section mandatory and
+/// don't wait for section allocation"). Only a school's pre-admission batch
+/// stays PENDING for Section Allocation next year. Supports register-sequence
+/// auto-numbering.
 class FastAdmissionScreen extends StatefulWidget {
   const FastAdmissionScreen({super.key});
 
@@ -83,6 +86,11 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
   /// is entered as a batch — and the grid is already twelve columns wide.
   /// Mixed batches are entered as two saves.
   bool _preAdmission = false;
+
+  /// The row's class (Section on a school) must be picked: the student is
+  /// placed in it on save. A school's pre-admission starts next year, so its
+  /// section is optional and Section Allocation places it then.
+  bool get _sectionRequired => !isSchool || !_preAdmission;
 
   /// Register numbers already used by an admission, upper-cased so the check
   /// ignores case and spacing. CANCELLED admissions are excluded — their number
@@ -454,8 +462,8 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
       if (r.name.text.trim().isEmpty) miss.add('Name');
       if (r.sex == null) miss.add('Gender');
       if (r.course == null) miss.add(schoolTerm('Course'));
-      // School: optional -- Section Allocation places the student.
-      if (!isSchool && r.cls == null) miss.add(schoolTerm('Class'));
+      // The student is placed in it on save (a school pre-admission: optional).
+      if (_sectionRequired && r.cls == null) miss.add(schoolTerm('Class'));
       // A school has no admission type / batch.
       if (!isSchool && r.admType == null) miss.add('Admission Type');
       if (!isSchool && r.batch.text.trim().isEmpty) miss.add('Batch');
@@ -495,6 +503,15 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
     final saved = <_FastRow>[];
     // Rows numbered from the general sequence because their division has none.
     final seqNotes = <String>{};
+    // Saved, but the server would not place them in their class: they wait in
+    // Section Allocation (said, not swallowed).
+    final notPlaced = <String>[];
+    var placed = 0;
+    // Regular fee demands the server created for the placed students, and
+    // the students it could not create them for.
+    var fees = 0;
+    var feesKnown = false;
+    final noFees = <String>[];
     for (final r in entries) {
       try {
         // Division-wise: this row's own sequence.
@@ -554,19 +571,28 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
         } else {
           admId = await AdmissionService.addAdmission(data);
         }
-        // Class selected → move straight to students (skip Class Allocation).
-        // No class → leave the admission pending for allocation later.
-        // A school always waits for Section Allocation (r.cls pre-fills it).
-        if (!isSchool && r.cls != null && r.cls!.trim().isNotEmpty) {
+        // Class selected → move straight to students (skip Class Allocation),
+        // on a school too. A school pre-admission waits for Section
+        // Allocation next year (r.cls pre-fills it there).
+        if (_sectionRequired && r.cls != null && r.cls!.trim().isNotEmpty) {
           try {
-            await AdmissionService.allocateClass(
+            // The server also creates a school student's regular fees for
+            // the year, ready to collect (school_new_student_fees.sql).
+            final a = await AdmissionService.allocate(
               admId: admId,
               className: r.cls!.trim(),
               stuadmno: admno,
               allocatedBy: auth.userName,
             );
-          } catch (_) {
+            placed++;
+            if (a.feesRaised != null) {
+              feesKnown = true;
+              fees += a.feesRaised!;
+            }
+            if (a.feesError != null) noFees.add('$admno ${r.name.text.trim()}: ${a.feesError}');
+          } catch (e) {
             // Admission is saved; allocation can be retried from Class Allocation.
+            notPlaced.add('$admno ${r.name.text.trim()}: ${friendlyError(e)}');
           }
         }
         if (manualRegNo.isEmpty) seqN++; // advance sequence only when it was used
@@ -589,9 +615,16 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
     setState(() => _saving = false);
     _refreshLastRegNo();
 
+    // What the school's placed students got in fees (regular fees are
+    // created on placing; optional ones are added per student).
+    final placedNote = isSchool && placed > 0
+        ? ' $placed placed in their sections. ${AdmissionService.placedFeesNote(placed: placed, fees: fees, known: feesKnown)}'
+        : '';
     if (failures.isEmpty) {
-      _snack('$done ${done == 1 ? 'admission' : 'admissions'} saved.${seqNotes.isEmpty ? '' : ' ${seqNotes.first}'}',
-          seqNotes.isEmpty ? AppColors.success : AppColors.warning);
+      _snack('$done ${done == 1 ? 'admission' : 'admissions'} saved.$placedNote${seqNotes.isEmpty ? '' : ' ${seqNotes.first}'}',
+          seqNotes.isEmpty && noFees.isEmpty ? AppColors.success : AppColors.warning);
+      if (notPlaced.isNotEmpty) await _showNotPlaced(notPlaced);
+      if (noFees.isNotEmpty) await _showNoFees(noFees);
       // reset to fresh blank rows
       for (final r in _rows) {
         r.dispose();
@@ -637,7 +670,58 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
           actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
         ),
       );
+      if (notPlaced.isNotEmpty) await _showNotPlaced(notPlaced);
+      if (noFees.isNotEmpty) await _showNoFees(noFees);
     }
+  }
+
+  /// Placed students the server could not create regular fees for.
+  Future<void> _showNoFees(List<String> rows) => _listDialog(
+        key: const ValueKey('fast-no-fees'),
+        title: '${rows.length} Placed but Regular Fees Not Created',
+        message: 'The ${rows.length == 1 ? 'student is' : 'students are'} in ${rows.length == 1 ? 'the section' : 'their sections'}. '
+            'Add the fees from Fee Collection -> Fee Definition.',
+        rows: rows,
+      );
+
+  /// Saved admissions the server would not place in their class (e.g. the
+  /// section is full or the year is closed): they wait in Section Allocation.
+  Future<void> _showNotPlaced(List<String> rows) => _listDialog(
+        key: const ValueKey('fast-not-placed'),
+        title: schoolTerm('${rows.length} Saved but Not Placed in a Class'),
+        message: schoolTerm('The admission is saved. Place ${rows.length == 1 ? 'this student' : 'these students'} '
+            'from Admission -> Class Allocation.'),
+        rows: rows,
+      );
+
+  /// A titled list of students, each with the reason, after a save.
+  Future<void> _listDialog({required Key key, required String title, required String message, required List<String> rows}) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: key,
+        title: Text(title),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(bottom: 8.h),
+                  child: Text(message, style: AppUI.body),
+                ),
+                for (final f in rows)
+                  Padding(padding: EdgeInsets.only(bottom: 4.h), child: Text('• $f', style: TextStyle(fontSize: 12.sp, color: AppColors.error))),
+              ],
+            ),
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+      ),
+    );
   }
 
   void _snack(String m, Color c) {
@@ -771,7 +855,11 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
           SizedBox(width: 12.w),
           Text('Fast Admission', style: AppUI.cardTitle),
           SizedBox(width: 10.w),
-          Text(schoolTerm('Bulk entry. Allocate classes later.'), style: AppUI.muted),
+          Text(
+              _sectionRequired
+                  ? schoolTerm('Bulk entry. Each student goes straight into the class picked.')
+                  : schoolTerm('Bulk entry. Pre-admissions are placed in a class next year.'),
+              style: AppUI.muted),
           const Spacer(),
           _preAdmissionSwitch(),
           SizedBox(width: 10.w),
@@ -970,7 +1058,7 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
                 ? schoolTerm('Fill the row above and press Add Row for the next one. Leave '
                     'Register No blank and it is numbered from the sequence on save.')
                 : schoolTerm('Press Add Row for another student, or Save All to save them. '
-                    'Classes are allocated later.'),
+                    '${_sectionRequired ? 'Each goes straight into the class picked.' : 'Pre-admissions are placed in a class next year.'}'),
             textAlign: TextAlign.center,
             style: AppUI.muted.copyWith(height: 1.45),
           ),
@@ -1000,7 +1088,7 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
         children: [
           // ' *' marks a column every filled row must have.
           c(schoolTerm('REGISTER NO'), _wRegNo), c('STUDENT NAME *', _wName), c('GENDER *', _wSex), c(schoolTerm('COURSE *'), _wCourse),
-          c(schoolTerm(isSchool ? 'CLASS' : 'CLASS *'), _wClass),
+          c(schoolTerm(_sectionRequired ? 'CLASS *' : 'CLASS'), _wClass),
           if (!isSchool) ...[c('ADMISSION TYPE *', _wType), c('BATCH *', _wBatch)],
           c('DATE OF BIRTH *', _wDob),
           c('PARENT TYPE *', _wPtype),
@@ -1049,7 +1137,7 @@ class _FastAdmissionScreenState extends State<FastAdmissionScreen> {
             // on a school (user, 2026-11-10)
             r.division = _divisionOfCourse(v);
           }), hint: 'Select', required: true)),
-          _cell(w(_wClass), _dropCell(r.cls, _classNamesFor(r.course).map((e) => MapEntry(e, e)).toList(), (v) => setState(() => r.cls = v), hint: 'Select', required: !isSchool)),
+          _cell(w(_wClass), _dropCell(r.cls, _classNamesFor(r.course).map((e) => MapEntry(e, e)).toList(), (v) => setState(() => r.cls = v), hint: 'Select', required: _sectionRequired)),
           if (!isSchool) ...[
           _cell(w(_wType), _dropCell(r.admType, _admTypes.map((e) => MapEntry(e['admname'].toString(), e['admname'].toString())).toList(), (v) => setState(() => r.admType = v), hint: 'Select', required: true)),
           _cell(w(_wBatch), _textCell(r.batch, hint: 'YYYY-YYYY', required: true, invalid: _batchBad(r.batch.text))),

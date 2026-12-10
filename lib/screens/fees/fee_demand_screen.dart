@@ -82,6 +82,9 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
   /// a new one. Reported on the summary so a re-import's effect is visible
   /// before anyone goes looking for duplicates.
   int _willUpdate = 0;
+  /// Rows whose Due Amount was the amount after concession (old software's
+  /// file) and were taken as fee = Due + Concession. Said on the summary.
+  int _dueAfterConcession = 0;
   int _skipped = 0;
   int _total = 0;
   List<String> _importErrors = [];
@@ -662,11 +665,12 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
       if (student == null) {
         errors['stuadmno'] = '${schoolTerm('Roll No.')} "$admRaw" does not match any student. Check the number and validate again';
       } else {
-        final clsRaw = _cellByKey(row, 'stuclass');
-        if (clsRaw != null && (student['stuclass'] ?? '').isNotEmpty
-            && norm(clsRaw) != norm(student['stuclass']!)) {
-          errors['stuclass'] = schoolTerm('Class "$clsRaw" does not match this student\'s class "${student['stuclass']}". Correct it and validate again');
-        }
+        // SECTION is deliberately NOT matched against the student's CURRENT
+        // section. A student may have been transferred to another section
+        // after (or before) the fee was collected, so the sheet's section is
+        // the one the demand belongs to, not where the student sits today —
+        // matching it would wrongly reject those rows. The section value is
+        // still used below to find the Class Fee Demand template by name.
         final courRaw = _cellByKey(row, 'courname');
         if (courRaw != null && (student['courname'] ?? '').isNotEmpty
             && norm(courRaw) != norm(student['courname']!)) {
@@ -767,6 +771,7 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
       _imported = 0;
       _skipped = 0;
       _willUpdate = 0;
+      _dueAfterConcession = 0;
       _total = _rows.length;
       _importErrors = [];
     });
@@ -823,13 +828,30 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
     // 2b. Pre-fetch valid classfeedemand cf_ids so an imported demand's Class Fee
     // Id can be validated against the class-fee templates (an unmatched id errors).
     final cfIds = <int>{};
+    // ...and the same rows by what they ARE -- class + term + fee type, by ids
+    // and by names -- so a file from another system finds its row here. Its
+    // own Class Fee Ids mean nothing on this database (user, 2026-12-01: the
+    // old software's file, ids 9..226, against this school's 990003.. -- all
+    // 4,292 rows refused though class, term, fee and amount all matched).
+    final cfByIds = <String, List<int>>{};
+    final cfByNames = <String, List<int>>{};
+    final cfAmount = <int, double>{};
+    String up(Object? v) => (v ?? '').toString().trim().toUpperCase();
     try {
       final cfRows = await SupabaseService.fetchAll(() => SupabaseService
           .fromSchema('classfeedemand')
-          .select('cf_id'));
+          .select('cf_id, cfclass, cfterm, cffeetype, cla_id, sem_id, fee_id, activestatus, cfamount'));
       for (final c in cfRows) {
         final id = c['cf_id'] as int?;
-        if (id != null) cfIds.add(id);
+        if (id == null) continue;
+        cfIds.add(id);
+        final a = (c['cfamount'] as num?)?.toDouble();
+        if (a != null) cfAmount[id] = a;
+        if ((c['activestatus'] as num?)?.toInt() == 0) continue;
+        if (c['cla_id'] != null && c['sem_id'] != null && c['fee_id'] != null) {
+          (cfByIds['${c['cla_id']}|${c['sem_id']}|${c['fee_id']}'] ??= []).add(id);
+        }
+        (cfByNames['${up(c['cfclass'])}|${up(c['cfterm'])}|${up(c['cffeetype'])}'] ??= []).add(id);
       }
     } catch (_) {/* classfeedemand may be empty — skip the cf_id check */}
 
@@ -939,12 +961,12 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
       }
 
       try {
-        final feeAmount = double.tryParse(_cellByKey(row, 'feeamount') ?? '0') ?? 0;
+        var feeAmount = double.tryParse(_cellByKey(row, 'feeamount') ?? '0') ?? 0;
         final conAmount = double.tryParse(_cellByKey(row, 'conamount') ?? '0') ?? 0;
         // Balance column removed from the import: balance is always the full due
         // amount on a first import; re-import recomputes it from payments made.
-        final balAmount = feeAmount;
-        final cfId = int.tryParse(_cellByKey(row, 'cf_id') ?? '');
+        var balAmount = feeAmount;
+        var cfId = int.tryParse(_cellByKey(row, 'cf_id') ?? '');
         final claId = int.tryParse(_cellByKey(row, 'cla_id') ?? '');
         // Reject a row whose Fee Id doesn't exist in this College's Fee Types
         // (blank is fine — it's resolved from the fee-type name on insert).
@@ -954,15 +976,50 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
           _importErrors.add('${schoolTerm('Roll No.')} ${_cellByKey(row, 'stuadmno') ?? ''}: Fee ID $feeId is not in Fee Master. Correct it in the file and import again.');
           continue;
         }
-        // Reject a row whose Class Fee Id doesn't match a class-fee template, so
-        // an unmatched id errors instead of importing an unlinked demand.
-        if (cfId != null && cfIds.isNotEmpty && !cfIds.contains(cfId)) {
+        // The Class Fee Demand row this demand belongs to: the one for its
+        // class + term + fee type (by ids when the file has all three, else by
+        // names). The file's own Class Fee Id is kept only when it IS that
+        // row; one from another system is replaced, and a blank one filled.
+        final semId = int.tryParse(_cellByKey(row, 'sem_id') ?? '');
+        final rowClass = up(_cellByKey(row, 'stuclass'));
+        final rowTerm = up(_cellByKey(row, 'demfeeterm'));
+        final rowFee = up(_cellByKey(row, 'demfeetype'));
+        final rowCf = (claId != null && semId != null && feeId != null
+                ? cfByIds['$claId|$semId|$feeId']
+                : null) ??
+            cfByNames['$rowClass|$rowTerm|$rowFee'] ??
+            const <int>[];
+        if (rowCf.length == 1 || (cfId != null && rowCf.contains(cfId))) {
+          if (!rowCf.contains(cfId)) cfId = rowCf.first;
+        } else if (rowCf.length > 1) {
           _skipped++;
-          _importErrors.add(schoolTerm('Roll No. ${_cellByKey(row, 'stuadmno') ?? ''}: Class Fee ID $cfId is not in Class Fee Demand. Correct it in the file and import again.'));
+          _importErrors.add(schoolTerm('Roll No. ${_cellByKey(row, 'stuadmno') ?? ''}: $rowClass has ${rowCf.length} Class Fee Demand rows for $rowTerm $rowFee (Class Fee IDs ${rowCf.join(', ')}). Put the right one in the Class Fee Id column and import again.'));
+          continue;
+        } else if (cfId != null && cfIds.isNotEmpty && !cfIds.contains(cfId)) {
+          // Reject a row whose Class Fee Id doesn't match a class-fee template, so
+          // an unmatched id errors instead of importing an unlinked demand.
+          _skipped++;
+          _importErrors.add(schoolTerm('Roll No. ${_cellByKey(row, 'stuadmno') ?? ''}: no Class Fee Demand for $rowClass $rowTerm $rowFee, and Class Fee ID $cfId is not in Class Fee Demand. Add it in Class Fee Demand, or correct the file, and import again.'));
           continue;
         }
+        // DUE AMOUNT AFTER CONCESSION. This screen's Due Amount is the fee
+        // before concession; a file from the old software gives what is left
+        // to pay after it (user, 2026-12-01: XI B annual 54,876 came as Due
+        // 7,000 + Concession 47,876 -- 38 rows refused, and the 12 that got
+        // in would have been approved owing Due minus the concession again).
+        // When Due + Concession is exactly the class fee and Due alone is
+        // not, the row is that kind: the fee is Due + Concession.
+        final classFee = cfId == null ? null : cfAmount[cfId];
+        if (conAmount > 0 &&
+            classFee != null &&
+            (feeAmount + conAmount - classFee).abs() < 0.5 &&
+            (feeAmount - classFee).abs() >= 0.5) {
+          feeAmount += conAmount;
+          balAmount = feeAmount;
+          _dueAfterConcession++;
+        }
+
         // Reject a row whose Semester Id doesn't exist in this institution.
-        final semId = int.tryParse(_cellByKey(row, 'sem_id') ?? '');
         if (semId != null && semIds.isNotEmpty && !semIds.contains(semId)) {
           _skipped++;
           _importErrors.add(schoolTerm('Roll No. ${_cellByKey(row, 'stuadmno') ?? ''}: Semester ID $semId is not in the Semester master. Correct it in the file and import again.'));
@@ -2990,6 +3047,15 @@ class _FeeDemandScreenState extends State<FeeDemandScreen> {
               Text(
                   '$_willUpdate existing demand(s) updated'
                   ' · ${_imported - _willUpdate} new demand(s) added',
+                  textAlign: TextAlign.center,
+                  style: AppUI.muted),
+            ],
+            if (_dueAfterConcession > 0) ...[
+              SizedBox(height: 4.h),
+              Text(
+                  '$_dueAfterConcession row(s) gave Due Amount after concession: '
+                  'their fee is taken as Due + Concession (the ${schoolTerm('class')} fee)',
+                  key: const ValueKey('fee-import-due-after-con'),
                   textAlign: TextAlign.center,
                   style: AppUI.muted),
             ],

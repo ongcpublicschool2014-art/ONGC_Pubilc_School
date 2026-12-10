@@ -1904,8 +1904,10 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
   Map<int, Set<int>> _cellErrors = {};
   static const _collegeHeaders = ['Class *', 'Semester *', 'Feetype *', 'AdmissionType *', 'Class Fee Amount *', 'Due Date *', 'App. To All', 'Class Id', 'Semester Id', 'Fee Id', 'Admission Type Id', 'Class Fee Id'];
   /// School format: no admission type; a line can instead be limited to
-  /// New/Old students, Boys/Girls and Dayscholars/Hostlers (blank = both).
-  static const _schoolHeaders = ['Section *', 'Term *', 'Fee Type *', 'Amount *', 'New/Old', 'Boy/Girl', 'Dayscholar/Hostler', 'Due Date', 'Term Id', 'Fee Id', 'Section Id'];
+  /// New/Old students and Boys/Girls (blank = both). No Day Scholar /
+  /// Hosteller column (user, 2026-12-08): every line is saved for both
+  /// (cfdhb 3); an older file that still has that column is read without it.
+  static const _schoolHeaders = ['Section *', 'Term *', 'Fee Type *', 'Amount *', 'New/Old', 'Boy/Girl', 'Due Date', 'Term Id', 'Fee Id', 'Section Id'];
   static List<String> get _headers => isSchool ? _schoolHeaders : _collegeHeaders;
 
   /// School flag cells -> 1 / 2 / 3 (3 = both; blank is both). null = not
@@ -1919,11 +1921,8 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
   }
   static int? _nob(String v) => _flag(v, const {'NEW', 'N', '1'}, const {'OLD', 'O', '2'});
   static int? _bgb(String v) => _flag(v, const {'BOY', 'BOYS', 'M', 'MALE', '1'}, const {'GIRL', 'GIRLS', 'F', 'FEMALE', 'G', '2'});
-  static int? _dhb(String v) => _flag(v, const {'DAYSCHOLAR', 'DAYSCHOLARS', 'DAY', 'D', 'DS', '1'},
-      const {'HOSTLER', 'HOSTLERS', 'HOSTELLER', 'HOSTELLERS', 'HOSTEL', 'H', '2'});
   static const _nobLabel = {1: 'New', 2: 'Old', 3: 'Both'};
   static const _bgbLabel = {1: 'Boy', 2: 'Girl', 3: 'Both'};
-  static const _dhbLabel = {1: AppText.dayScholar, 2: AppText.hosteller, 3: 'Both'};
   List<List<dynamic>> _existingRows = [];
   bool _isLoadingExisting = false;
   Map<String, int> _admIdByName = {}; // admission type name (upper) -> adm_id
@@ -2002,7 +2001,6 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
                   fmtAmount(r['cfamount']),
                   _nobLabel[n(r['cfnob']) ?? 3] ?? '',
                   _bgbLabel[n(r['cfbgb']) ?? 3] ?? '',
-                  _dhbLabel[n(r['cfdhb']) ?? 3] ?? '',
                   r['cfdduedate'] ?? '',
                 ]).toList()
             : sorted.map((r) => [
@@ -2100,13 +2098,11 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
   }
 
   /// School columns by header name (Section/Term are read through collegeTerm,
-  /// so they arrive as class/semester; "Day Scholar / Hosteller" etc. match).
-  /// A file without the required headers is read in the template's order.
+  /// so they arrive as class/semester). Columns not listed -- such as an old
+  /// file's Day Scholar/Hosteller -- are left out. A file without the
+  /// required headers is read in the template's order.
   List<List<dynamic>> _alignSchoolRows(List<List<dynamic>> parsed) {
-    String norm(String h) => _normHeader(h)
-        .replaceAll(RegExp(r'\s*/\s*'), '/')
-        .replaceAll('day scholar', 'dayscholar')
-        .replaceAll('hosteller', 'hostler');
+    String norm(String h) => _normHeader(h).replaceAll(RegExp(r'\s*/\s*'), '/');
     final header = parsed.first.map((c) => norm(c.toString())).toList();
     const fields = <List<String>>[
       ['class', 'class name'],
@@ -2115,14 +2111,13 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
       ['amount', 'class fee amount', 'fee amount'],
       ['new/old', 'newold', 'new or old'],
       ['boy/girl', 'boygirl', 'gender'],
-      ['dayscholar/hostler', 'dayscholarhostler', 'hostel'],
       ['due date', 'duedate'],
       ['semester id', 'term id', 'sem id', 'semid'],
       ['fee id', 'feeid'],
       ['class id', 'classid'],
     ];
     final idx = [for (final aliases in fields) header.indexWhere((h) => aliases.contains(h))];
-    if (![0, 1, 2, 3, 7].every((i) => idx[i] >= 0)) return parsed.sublist(1);
+    if (![0, 1, 2, 3, 6].every((i) => idx[i] >= 0)) return parsed.sublist(1);
     return parsed.sublist(1).map((r) => List<dynamic>.generate(
           fields.length,
           (f) => idx[f] >= 0 && idx[f] < r.length ? r[idx[f]] : '',
@@ -2257,9 +2252,9 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
           bad.add(col);
         }
       }
-      checkId(8, 'Term ID', term, 'sem_id');
-      checkId(9, 'Fee ID', fee, 'fee_id');
-      checkId(10, 'Section ID', cls, 'cla_id');
+      checkId(7, 'Term ID', term, 'sem_id');
+      checkId(8, 'Fee ID', fee, 'fee_id');
+      checkId(9, 'Section ID', cls, 'cla_id');
       final missing = [for (final e in required.entries) if (cell(e.key).isEmpty) e.value];
       for (final e in required.entries) {
         if (cell(e.key).isEmpty) bad.add(e.key);
@@ -2269,18 +2264,18 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
         problems.add('Amount must be a number');
         bad.add(3);
       }
-      if (cell(7).isNotEmpty && _dueDateIso(cell(7)) == null) {
+      if (cell(6).isNotEmpty && _dueDateIso(cell(6)) == null) {
         problems.add('Due Date must be DD-MM-YYYY');
-        bad.add(7);
+        bad.add(6);
       }
       if (_nob(cell(4)) == null) { problems.add('New/Old must be New, Old or blank'); bad.add(4); }
       if (_bgb(cell(5)) == null) { problems.add('Boy/Girl must be Boy, Girl or blank'); bad.add(5); }
-      if (_dhb(cell(6)) == null) { problems.add('Day Scholar/Hosteller must be Day Scholar, Hosteller or blank'); bad.add(6); }
 
       // ---- duplicates: in this file, or already saved ----------------------
-      if (cls != null && term != null && fee != null && !bad.contains(4) && !bad.contains(5) && !bad.contains(6)) {
+      // (every imported line is for day scholars and hostellers: dhb 3)
+      if (cls != null && term != null && fee != null && !bad.contains(4) && !bad.contains(5)) {
         final k = lineKey('${cls['claname']}', '${term['semname']}', '${fee['feedesc']}',
-            _nob(cell(4)) ?? 3, _bgb(cell(5)) ?? 3, _dhb(cell(6)) ?? 3);
+            _nob(cell(4)) ?? 3, _bgb(cell(5)) ?? 3, 3);
         if (seenInFile.containsKey(k)) {
           problems.add('Duplicate of row ${seenInFile[k]! + 1}');
           bad.addAll(const [0, 1, 2]);
@@ -2302,9 +2297,9 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
         row[0] = cls!['claname'];
         row[1] = term!['semname'];
         row[2] = fee!['feedesc'];
-        row[8] = '${id(term['sem_id']) ?? ''}';
-        row[9] = '${id(fee['fee_id']) ?? ''}';
-        row[10] = '${id(cls['cla_id']) ?? ''}';
+        row[7] = '${id(term['sem_id']) ?? ''}';
+        row[8] = '${id(fee['fee_id']) ?? ''}';
+        row[9] = '${id(cls['cla_id']) ?? ''}';
       }
     }
     if (!mounted) return;
@@ -2383,7 +2378,8 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
         });
       }
       // School: 0 Section, 1 Term, 2 Fee Type, 3 Amount, 4 New/Old, 5 Boy/Girl,
-      // 6 Dayscholar/Hostler, 7 Due Date, 8 Term Id, 9 Fee Id, 10 Section Id.
+      // 6 Due Date, 7 Term Id, 8 Fee Id, 9 Section Id. Day Scholar/Hosteller
+      // is not asked: always 3 = both.
       // Every line is raised on its matching students (collectible); cf_id is
       // always assigned by the set_cf_id trigger.
       if (isSchool) {
@@ -2398,12 +2394,12 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
             'cfamount': double.tryParse(cell(3).replaceAll(',', '')),
             'cfnob': _nob(cell(4)) ?? 3,
             'cfbgb': _bgb(cell(5)) ?? 3,
-            'cfdhb': _dhb(cell(6)) ?? 3,
-            'cfdduedate': _dueDateIso(cell(7)),
+            'cfdhb': 3,
+            'cfdduedate': _dueDateIso(cell(6)),
             'collectible': true,
-            'sem_id': int.tryParse(cell(8)),
-            'fee_id': int.tryParse(cell(9)),
-            'cla_id': int.tryParse(cell(10)),
+            'sem_id': int.tryParse(cell(7)),
+            'fee_id': int.tryParse(cell(8)),
+            'cla_id': int.tryParse(cell(9)),
             'activestatus': 1,
           });
         }
@@ -2489,10 +2485,10 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
       onSave: _rows.isNotEmpty && _isValidated ? _save : null,
       onTemplate: () => _exportTemplate('Class Fee Demand', _headers),
       onSampleDownload: () => _exportSampleData('Class Fee Demand', _headers, isSchool ? [
-        ['I A',   'TERM 1', 'TUITION FEE',   '12000', '',    '',     '',        '30-06-2026', '', '', ''],
-        ['I A',   'TERM 1', 'ADMISSION FEE', '5000',  'New', '',     '',        '30-06-2026', '', '', ''],
-        ['I A',   'TERM 1', 'HOSTEL FEE',    '15000', '',    '',     'Hostler', '30-06-2026', '', '', ''],
-        ['LKG A', 'TERM 1', 'UNIFORM FEE',   '1800',  'New', 'Girl', '',        '30-06-2026', '', '', ''],
+        ['I A',   'TERM 1', 'TUITION FEE',   '12000', '',    '',     '30-06-2026', '', '', ''],
+        ['I A',   'TERM 1', 'ADMISSION FEE', '5000',  'New', '',     '30-06-2026', '', '', ''],
+        ['I A',   'TERM 1', 'BUS FEE',       '3500',  '',    '',     '30-06-2026', '', '', ''],
+        ['LKG A', 'TERM 1', 'UNIFORM FEE',   '1800',  'New', 'Girl', '30-06-2026', '', '', ''],
       ] : [
         ['I',   'I TERM', 'SCHOOL FEES',  isSchool ? '' : 'MANAGEMENT QUOTA', '10080', '31-05-2025', 'Y', '', '', '', '', ''],
         ['I',   'JUNE',   'TUITION FEES', isSchool ? '' : 'MANAGEMENT QUOTA', '700',   '30-06-2025', 'N', '', '', '', '', ''],
@@ -2506,7 +2502,7 @@ class _ClassFeeDemandTabState extends State<_ClassFeeDemandTab> with AutomaticKe
       isValidated: _isValidated,
       existingRows: _existingRows,
       existingHeaders: isSchool
-          ? const ['Course', 'Class', 'Semester', 'Fee Type', 'Amount', 'New/Old', 'Boy/Girl', 'Day Scholar/Hosteller', 'Due Date']
+          ? const ['Course', 'Class', 'Semester', 'Fee Type', 'Amount', 'New/Old', 'Boy/Girl', 'Due Date']
           : const ['Course', 'Class', 'Semester', 'Fee Type', 'Amount', 'Due Date', 'Admission Type'],
       isLoadingExisting: _isLoadingExisting,
       rowErrors: _rowErrors,

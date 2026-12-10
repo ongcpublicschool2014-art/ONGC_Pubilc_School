@@ -78,6 +78,10 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
   double _fineToday = 0;
   List<_Bar> _monthly = [];
   List<MapEntry<String, double>> _byMethod = [];
+  /// What the Collection by Mode total is made of, shown under its title so
+  /// it can be tied to the cards above (user, 2026-12-01: Collected ₹1,91,000
+  /// beside a by-mode total of ₹2.27 L, with nothing saying why).
+  double _modeFees = 0, _modeMisc = 0, _modeAdvance = 0, _modeRefunds = 0;
   // Cached so tapping Fees Due / Collected / Outstanding reuses one fetch.
   Future<Map<String, (double, double)>>? _regArrFuture;
 
@@ -144,6 +148,7 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
         // the card fell every month as old advances aged out of it, while the
         // money itself had not moved.
         _fetchAdvanceRows(DateTime(2000)),
+        _fetchRefunds(yearStart),
       ]);
       final byDayRaw = heavy[0] as Map<String, double>;
       final concession = heavy[1] as double;
@@ -152,6 +157,11 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
       final miscRows = heavy[4] as List<Map<String, dynamic>>;
       final advanceRows = heavy[5] as List<Map<String, dynamic>>;
       final adjByDay = heavy[6] as Map<String, double>;
+      final refundRows = heavy[8] as List<Map<String, dynamic>>;
+      // Advance adjustments are not money in: out of the pie before anything
+      // is added to it, so the fee part below is what the pie shows.
+      rawByMethod.remove(_normMethod('Advance Adjustment'));
+      final feePart = rawByMethod.values.fold<double>(0, (a, v) => a + v);
       // WHAT IS STILL HELD, not what was ever taken. balanceamount is a
       // stored generated column -- transtotalamount - adjustedamount -
       // refund_amount -- so the figure needs no arithmetic here and cannot
@@ -191,21 +201,37 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
             (rawByMethod[_normMethod(r['paymode']?.toString() ?? '')] ?? 0) + amt;
       }
       // Fold advance collection in the same way as misc.
-      double advToday = 0;
+      double advToday = 0, advYear = 0;
       final advByMonth = <String, double>{};
       for (final r in advanceRows) {
         final amt = (r['transtotalamount'] as num?)?.toDouble() ?? 0;
         final raw = r['advdate']?.toString() ?? '';
         final day = raw.length >= 10 ? raw.substring(0, 10) : raw;
+        advYear += amt;
         if (day == todayYmd) advToday += amt;
         final monKey = day.length >= 7 ? day.substring(0, 7) : day;
         advByMonth[monKey] = (advByMonth[monKey] ?? 0) + amt;
         final m = _normMethod(r['paymethod']?.toString() ?? '');
         rawByMethod[m] = (rawByMethod[m] ?? 0) + amt;
       }
-      // The pie must not show the adjustments either — they are already in it
-      // via the trend RPC, under whatever _normMethod makes of the string.
-      rawByMethod.remove(_normMethod('Advance Adjustment'));
+      // Refunds come off the pie (by the mode they were paid out in) and off
+      // the month they were paid in, as the Daily Collection report nets them.
+      // A refunded receipt still counts in full on its own day -- the refund is
+      // its own line. Without this a receipt refunded in full stayed in the
+      // pie as collection, and its total ran above Collected by every refund.
+      // Today's figures are left alone: they are what came in today.
+      double refundYear = 0;
+      final refundByMonth = <String, double>{};
+      for (final r in refundRows) {
+        final amt = (r['totalrefund'] as num?)?.toDouble() ?? 0;
+        if (amt <= 0) continue;
+        refundYear += amt;
+        final raw = r['refunddate']?.toString() ?? '';
+        final monKey = raw.length >= 7 ? raw.substring(0, 7) : raw;
+        refundByMonth[monKey] = (refundByMonth[monKey] ?? 0) + amt;
+        final m = _normMethod(r['refundmode']?.toString() ?? '');
+        rawByMethod[m] = (rawByMethod[m] ?? 0) - amt;
+      }
 
       final byMethod = rawByMethod.entries.where((e) => e.value > 0).toList()
         ..sort((a, b) => b.value.compareTo(a.value));
@@ -217,6 +243,10 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
       });
       miscByMonth.forEach((k, v) => byMonth[k] = (byMonth[k] ?? 0) + v);
       advByMonth.forEach((k, v) => byMonth[k] = (byMonth[k] ?? 0) + v);
+      refundByMonth.forEach((k, v) {
+        final net = (byMonth[k] ?? 0) - v;
+        byMonth[k] = net > 0 ? net : 0;
+      });
       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       final monthly = <_Bar>[];
       for (var i = 11; i >= 0; i--) {
@@ -262,6 +292,10 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
         _pendingApproval = pendingApproval;
         _monthly = monthly;
         _byMethod = byMethod;
+        _modeFees = feePart;
+        _modeMisc = miscYear;
+        _modeAdvance = advYear;
+        _modeRefunds = refundYear;
         _misc = miscYear;
         _miscToday = miscToday;
         // The card counts every active advance. The 12-month rows still feed
@@ -361,6 +395,22 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
     } catch (_) {
       // The table may not exist on this database yet.
       return [];
+    }
+  }
+
+  /// Refund vouchers paid out since [from]: fee refunds and advance refunds
+  /// alike (an advance refund writes the same fee_refund voucher).
+  Future<List<Map<String, dynamic>>> _fetchRefunds(DateTime from) async {
+    try {
+      final rows = await SupabaseService.fetchAll(() => SupabaseService
+          .fromSchema('fee_refund')
+          .select('refunddate, refundmode, totalrefund')
+          .eq('ins_id', _insId)
+          .eq('activestatus', 1)
+          .gte('refunddate', _ymd(from)));
+      return List<Map<String, dynamic>>.from(rows);
+    } catch (_) {
+      return []; // no refund table on this database
     }
   }
 
@@ -1116,7 +1166,7 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
     ]);
   }
 
-  Widget _panelHeader(String icon, String title, String sub) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+  Widget _panelHeader(String icon, String title, String sub, {Key? subKey}) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _tile(icon, AppColors.primary),
         SizedBox(width: _p(14)),
         Expanded(
@@ -1132,7 +1182,7 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
               decoration: BoxDecoration(color: AppColors.orange, borderRadius: BorderRadius.circular(2)),
             ),
             SizedBox(height: _p(7)),
-            Text(sub, style: AppFonts.body(size: _p(13.5), color: AppColors.ink2)),
+            Text(sub, key: subKey, style: AppFonts.body(size: _p(13.5), color: AppColors.ink2)),
           ]),
         ),
       ]);
@@ -1180,7 +1230,9 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
   /// [fill]: the panel has a bounded height (beside the chart) and centres
   /// the donut in it; stacked under the chart it takes its own height.
   Widget _modePanel({required bool fill}) {
-    final body = _heavyLoading ? SizedBox(height: _p(190), child: const AppLoading(label: 'Loading…')) : _methodPie();
+    Widget body({double? maxD}) => _heavyLoading
+        ? SizedBox(height: _p(190), child: const AppLoading(label: 'Loading…'))
+        : _methodPie(maxD: maxD);
     return Container(
       padding: EdgeInsets.fromLTRB(_p(24), _p(22), _p(24), _p(18)),
       decoration: _dCard(),
@@ -1188,14 +1240,33 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          _panelHeader('chart-2', 'Collection by Mode', 'This year, reconciled payments'),
+          _panelHeader('chart-2', 'Collection by Mode', _modeSub, subKey: const ValueKey('dash-mode-parts')),
+          // Beside the chart the height is the row's: the donut shrinks to it
+          // rather than overflow when the line above wraps.
           if (fill)
-            Expanded(child: Center(child: body))
+            Expanded(child: LayoutBuilder(builder: (_, box) => Center(child: body(maxD: box.maxHeight))))
           else
-            Padding(padding: EdgeInsets.symmetric(vertical: _p(20)), child: body),
+            Padding(padding: EdgeInsets.symmetric(vertical: _p(20)), child: body()),
         ],
       ),
     );
+  }
+
+  /// The pie's total, spelt out, so it ties to the cards: fee receipts (fines
+  /// in them) + misc + advance, less refunds paid out.
+  String get _modeSub {
+    const plain = 'This year, reconciled payments';
+    if (_heavyLoading || _byMethod.isEmpty) return plain;
+    final adds = [
+      if (_modeMisc > 0) 'misc ${_inrFull(_modeMisc)}',
+      if (_modeAdvance > 0) 'advance ${_inrFull(_modeAdvance)}',
+    ];
+    if (adds.isEmpty && _modeRefunds <= 0) return plain;
+    return [
+      'This year: fees ${_inrFull(_modeFees)}',
+      for (final a in adds) '+ $a',
+      if (_modeRefunds > 0) '− refunds ${_inrFull(_modeRefunds)}',
+    ].join(' ');
   }
 
   /// Cash teal, Online marigold (the spec); other modes keep the chart palette.
@@ -1205,7 +1276,7 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
         _ => _methodColor(m),
       };
 
-  Widget _methodPie() {
+  Widget _methodPie({double? maxD}) {
     if (_byMethod.isEmpty) {
       // Shrinks to the space the panel leaves it rather than overflowing.
       return FittedBox(
@@ -1222,13 +1293,13 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
     }
     final total = _byMethod.fold<double>(0, (s, e) => s + e.value);
     final slices = [for (final e in _byMethod) _Slice(e.key, e.value, _modeColor(e.key))];
-    final d = _p(190);
+    final d = math.max(_p(110), math.min(_p(190), maxD ?? double.infinity));
     return Row(children: [
       SizedBox(
         width: d,
         height: d,
         child: Stack(alignment: Alignment.center, children: [
-          CustomPaint(size: Size(d, d), painter: _DonutPainter(slices, total, stroke: _p(24))),
+          CustomPaint(size: Size(d, d), painter: _DonutPainter(slices, total, stroke: _p(24) * d / _p(190))),
           Padding(
             padding: EdgeInsets.symmetric(horizontal: _p(30)),
             child: Column(mainAxisSize: MainAxisSize.min, children: [

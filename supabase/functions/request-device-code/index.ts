@@ -10,6 +10,9 @@
 //   3. Stores its SHA-256 hash in public.device_activations (status='unused').
 //   4. Emails the office (tbstechudt@gmail.com) with the details + the
 //      cleartext code so the office can forward it to the requester.
+//      The code also comes as an attached .json file (2026-12-03): the
+//      office forwards the email, the school saves the file and picks it
+//      with Import Code File on the Activate This PC screen.
 //
 // The cleartext code is never returned to the requesting PC.
 //
@@ -28,7 +31,7 @@ const corsHeaders = {
 }
 
 const OFFICE_EMAIL = 'tbstechudt@gmail.com'
-const FROM = 'EduCore360 <onboarding@resend.dev>'
+const FROM = 'FIT School <onboarding@resend.dev>'
 
 function escapeHtml(s: string): string {
   return s
@@ -73,6 +76,34 @@ async function encryptPayload(plain: string): Promise<string | null> {
   let bin = ''
   for (const b of combined) bin += String.fromCharCode(b)
   return btoa(bin)
+}
+
+// base64 of a UTF-8 string (btoa alone fails on non-Latin1 names).
+function base64Utf8(s: string): string {
+  let bin = ''
+  for (const b of new TextEncoder().encode(s)) bin += String.fromCharCode(b)
+  return btoa(bin)
+}
+
+// The attached PC code file. Encrypted: a small JSON with the block kept
+// between the markers on ONE line, so apps already installed (which look
+// for the markers) and the new import (which reads "activation") both work.
+// No key on the server: the plain payload itself, which has "code".
+function codeFile(encrypted: string | null, plainJson: string, school: string, pc: string): string {
+  if (!encrypted) return plainJson
+  return JSON.stringify({
+    type: 'fit_school_pc_code',
+    school: school || null,
+    pc: pc || null,
+    note: 'Open FIT School, Activate This PC, Enter Code, Import Code File, and pick this file.',
+    activation: `-----BEGIN ACTIVATION-----${encrypted}-----END ACTIVATION-----`,
+  }, null, 2)
+}
+
+// "FIT-School-PC-Code-OFFICE-PC1.json": letters, digits and dashes only.
+function codeFileName(pc: string): string {
+  const safe = pc.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  return `FIT-School-PC-Code${safe ? '-' + safe : ''}.json`
 }
 
 // True if `email` matches the usemail of an active institutionusers row.
@@ -207,6 +238,8 @@ Deno.serve(async (req) => {
     // email carries plain JSON (so it still works before the key is set).
     const encrypted = await encryptPayload(jsonStr)
     const bodyStr = encrypted ?? jsonStr
+    const fileName = codeFileName(machineName)
+    const fileText = codeFile(encrypted, jsonStr, insName, machineName)
 
     // The email has two parts: readable requester details (so the office
     // can verify the request), and the encrypted activation block fenced
@@ -228,8 +261,10 @@ Deno.serve(async (req) => {
       `MachineGuid  : ${lbl(deviceId)}`,
       `Requested At : ${payload.requestedAt}`,
       '',
-      'Forward the encrypted block below to the requester. They import it',
-      'on the Activate this PC screen (Import Code File).',
+      `The PC code is attached as ${fileName}. Forward this email with the`,
+      'attachment to the requester. They save the file and pick it on the',
+      'Activate This PC screen (Enter Code, Import Code File).',
+      'The same code is also in the block below, if the file cannot be sent.',
       '',
       ACT_BEGIN,
       bodyStr,
@@ -248,7 +283,8 @@ Deno.serve(async (req) => {
         <tr><td><b>MachineGuid</b></td><td style="padding-left:14px;font-family:monospace">${escapeHtml(lbl(deviceId))}</td></tr>
         <tr><td><b>Requested At</b></td><td style="padding-left:14px">${escapeHtml(payload.requestedAt)}</td></tr>
       </table>
-      <p>Forward the encrypted block below to the requester. They import it on the Activate this PC screen.</p>
+      <p>The PC code is attached as <b>${escapeHtml(fileName)}</b>. Forward this email with the attachment to the requester. They save the file and pick it on the Activate This PC screen (Enter Code, Import Code File).</p>
+      <p style="color:#666">The same code is also in the block below, if the file cannot be sent.</p>
       <pre style="font-family:monospace;font-size:12px;background:#f4f4f4;padding:14px;border-radius:6px;white-space:pre-wrap;word-break:break-all">${escapeHtml(`${ACT_BEGIN}\n${bodyStr}\n${ACT_END}`)}</pre>
     `
 
@@ -265,6 +301,7 @@ Deno.serve(async (req) => {
         subject,
         text,
         html,
+        attachments: [{ filename: fileName, content: base64Utf8(fileText) }],
       }),
     })
 
