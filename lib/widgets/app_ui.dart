@@ -206,6 +206,48 @@ class AppUI {
         child: AppIcon.linear(icon, size: size, color: color),
       );
 
+  /// A sidebar heading ([kMenuGroups]: Students & Staff, Accounts ...) over the
+  /// modules it holds, on the screens that list menus (Menu Access, Module
+  /// Control): spaced capitals, how many of its menus are on, a hairline to
+  /// the edge.
+  static Widget menuGroupHeading(String title, {required int on, required int total, bool first = false, Key? key}) =>
+      Padding(
+        key: key,
+        padding: EdgeInsets.only(left: 2.w, top: first ? 2.h : 12.h, bottom: 10.h),
+        child: Row(children: [
+          Text(title.toUpperCase(),
+              style: TextStyle(fontSize: 11.5.sp, fontWeight: FontWeight.w800, letterSpacing: 1.6, color: AppColors.primaryDark)),
+          SizedBox(width: 10.w),
+          chip('$on/$total', on == total ? AppStatus.success : (on == 0 ? AppStatus.neutral : AppStatus.info)),
+          SizedBox(width: 10.w),
+          const Expanded(child: Divider(height: 1, thickness: 1, color: AppColors.divider)),
+        ]),
+      );
+
+  /// The sub-heading that splits a module's Reports into kinds (Fees >
+  /// Reports > COLLECTION, STUDENT-WISE ...) -- the same in the sidebar, Menu
+  /// Access and Module Control: a marigold bar, marigold capitals and a rule
+  /// to the edge, so it reads as a heading and not as one more menu (user,
+  /// 2026-12-15: "reports sub heading are not clear", "for all module").
+  /// The words take what they need (captions are short); the rule the rest.
+  static Widget menuCaption(String text, {double top = 12, double bottom = 5, Key? key}) => Padding(
+        key: key,
+        padding: EdgeInsets.only(top: top.h, bottom: bottom.h, right: 6.w),
+        child: Row(children: [
+          Container(
+            width: 3,
+            height: 13.sp,
+            decoration: BoxDecoration(color: AppColors.gold, borderRadius: BorderRadius.circular(2)),
+          ),
+          SizedBox(width: 6.w),
+          Text(text.toUpperCase(),
+              maxLines: 1,
+              style: TextStyle(fontSize: 10.5.sp, fontWeight: FontWeight.w800, letterSpacing: 1.0, color: AppColors.menuCaption)),
+          SizedBox(width: 6.w),
+          const Expanded(child: Divider(height: 1, thickness: 1, color: AppColors.menuCaptionLine)),
+        ]),
+      );
+
   /// SMALL CAPS group heading above a set of fields.
   static Widget sectionLabel(String text) => Padding(
         padding: EdgeInsets.only(bottom: 10.h, top: 4.h),
@@ -269,7 +311,41 @@ class AppUI {
       );
 
   // ── KPI tile ───────────────────────────────────────────────────────────
-  static Widget kpi({required String icon, required String label, required String value, String? sub, Color tint = AppColors.primary}) => Container(
+  /// A figure card over a list or report. Compact: about half the height it
+  /// used to be, so the table under it shows more rows (user, 2026-12-15:
+  /// "many of the reports showing few rows because cards are occupied more
+  /// space on top") -- the label on one line, and [sub] beside the figure when
+  /// both fit, else under it. [large] keeps the old tall card (Super Admin
+  /// home, where nothing sits below).
+  static Widget kpi({required String icon, required String label, required String value, String? sub, Color tint = AppColors.primary, bool large = false}) {
+    if (large) return _kpiLarge(icon: icon, label: label, value: value, sub: sub, tint: tint);
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 9.h),
+      decoration: card(),
+      child: Row(children: [
+        iconTile(icon, color: tint, size: 15),
+        SizedBox(width: 10.w),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            // a long label wraps to a second line rather than end in "..."
+            Text(label.toUpperCase(), style: caps, maxLines: 2, overflow: TextOverflow.ellipsis),
+            SizedBox(height: 2.h),
+            OverflowBar(spacing: 8.w, overflowSpacing: 1.h, children: [
+              // long rupee figures shrink rather than get cut off
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(value, style: AppFonts.figure(size: 20.sp, height: 1.1), maxLines: 1),
+              ),
+              if (sub != null) Text(sub, style: muted, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ]),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  static Widget _kpiLarge({required String icon, required String label, required String value, String? sub, Color tint = AppColors.primary}) => Container(
         padding: EdgeInsets.all(16.w),
         decoration: card(),
         child: Row(children: [
@@ -292,6 +368,9 @@ class AppUI {
           ),
         ]),
       );
+
+  /// The (i) note over a report's table, one line (see [AppInfoNote]).
+  static Widget infoNote(String text, {Key? key}) => AppInfoNote(text, key: key);
 
   // ── table helpers ──────────────────────────────────────────────────────
   static Widget th(String text, {int flex = 1, TextAlign align = TextAlign.left}) =>
@@ -515,4 +594,70 @@ class _DashedTagPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DashedTagPainter old) => old.color != color;
+}
+
+/// The (i) note over a report's table -- how its figures are worked out.
+/// One line, so the table keeps its rows (user, 2026-12-15: "many of the
+/// reports showing few rows because cards are occupied more space on top");
+/// when the text is longer, the whole of it shows on hover and a click opens
+/// it in full (and closes it again). Use [AppUI.infoNote].
+class AppInfoNote extends StatefulWidget {
+  const AppInfoNote(this.text, {super.key});
+
+  final String text;
+
+  @override
+  State<AppInfoNote> createState() => _AppInfoNoteState();
+}
+
+class _AppInfoNoteState extends State<AppInfoNote> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = AppUI.muted.copyWith(color: AppColors.textSecondary, height: 1.35);
+    return LayoutBuilder(builder: (context, box) {
+      // room for the words: the note's padding, the (i), its gap, the caret
+      final room = (box.maxWidth - 24.w - 15.sp - 8.w - 18.sp - 6.w).clamp(0.0, double.infinity);
+      final tp = TextPainter(
+        text: TextSpan(text: widget.text, style: style),
+        maxLines: 1,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: room);
+      final long = tp.didExceedMaxLines;
+      tp.dispose();
+      final note = Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 7.h),
+        decoration: BoxDecoration(
+          color: AppColors.infoBg,
+          borderRadius: BorderRadius.circular(AppUI.controlRadius),
+          border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
+        ),
+        child: Row(crossAxisAlignment: _open ? CrossAxisAlignment.start : CrossAxisAlignment.center, children: [
+          Icon(Icons.info_outline, size: 15.sp, color: AppColors.info),
+          SizedBox(width: 8.w),
+          Expanded(
+            child: Text(widget.text,
+                style: style, maxLines: _open ? null : 1, overflow: _open ? null : TextOverflow.ellipsis),
+          ),
+          if (long) ...[
+            SizedBox(width: 6.w),
+            Icon(_open ? Icons.expand_less : Icons.expand_more, size: 18.sp, color: AppColors.info),
+          ],
+        ]),
+      );
+      if (!long) return note;
+      final tap = Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppUI.controlRadius),
+          onTap: () => setState(() => _open = !_open),
+          child: note,
+        ),
+      );
+      return _open ? tap : Tooltip(message: widget.text, waitDuration: const Duration(milliseconds: 400), child: tap);
+    });
+  }
 }

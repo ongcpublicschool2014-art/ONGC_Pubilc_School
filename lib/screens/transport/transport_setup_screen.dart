@@ -59,7 +59,13 @@ class _TransportSetupScreenState extends State<TransportSetupScreen> {
     TrField('extra_rider_needs_approval', 'Office Approves Riders the Crew Add', kind: TrKind.toggle),
     // transport_39: from the crew's and the office's marks on today's trips, in the parent app
     TrField('manual_mode_notifications', 'Tell Parents When a Child Boards or Gets Off', kind: TrKind.toggle, section: 'Parents',
-        hint: 'In the parent app; the text is the PUSH one in Notification Templates'),
+        hint: 'In the parent app and on their phone; the text is the PUSH one in Notification Templates'),
+    // transport_42: the bus started / near the stop, also on the parent's phone (Firebase)
+    TrField('notify_trip_started', 'Tell Parents When the Bus Starts', kind: TrKind.toggle,
+        hint: 'With the time the bus should reach their stop'),
+    TrField('notify_bus_near', 'Tell Parents When the Bus Is Near Their Stop', kind: TrKind.toggle,
+        hint: 'From the trip timetable and the last stop reached'),
+    TrField('eta_alert_minutes', 'Bus-near Alert Before the Stop (minutes)', kind: TrKind.integer, required: true),
   ];
 
   @override

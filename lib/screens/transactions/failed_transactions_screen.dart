@@ -939,28 +939,31 @@ class _FailedTransactionsScreenState extends State<FailedTransactionsScreen>
     // reprint here says the same thing as the original print.
     double advAdjusted = 0;
     var advNo = '';
-    try {
-      final adj = await SupabaseService.fromSchema('advadjustment')
-          .select('adjustamount, adv_id')
-          .eq('pay_id', t.payId)
-          .eq('activestatus', 1);
-      final advIds = <int>{};
-      for (final r in List<Map<String, dynamic>>.from(adj as List)) {
-        advAdjusted += (r['adjustamount'] as num?)?.toDouble() ?? 0;
-        final id = (r['adv_id'] as num?)?.toInt();
-        if (id != null) advIds.add(id);
+    // Not on a school: advadjustment was removed there (2026-12-14).
+    if (!isSchool) {
+      try {
+        final adj = await SupabaseService.fromSchema('advadjustment')
+            .select('adjustamount, adv_id')
+            .eq('pay_id', t.payId)
+            .eq('activestatus', 1);
+        final advIds = <int>{};
+        for (final r in List<Map<String, dynamic>>.from(adj as List)) {
+          advAdjusted += (r['adjustamount'] as num?)?.toDouble() ?? 0;
+          final id = (r['adv_id'] as num?)?.toInt();
+          if (id != null) advIds.add(id);
+        }
+        if (advIds.isNotEmpty) {
+          final hdr = await SupabaseService.fromSchema('advance_collection')
+              .select('advno')
+              .inFilter('adv_id', advIds.toList());
+          advNo = List<Map<String, dynamic>>.from(hdr as List)
+              .map((e) => e['advno']?.toString() ?? '')
+              .where((e) => e.isNotEmpty)
+              .join(', ');
+        }
+      } catch (_) {
+        // No advadjustment table yet — an ordinary receipt reprints unchanged.
       }
-      if (advIds.isNotEmpty) {
-        final hdr = await SupabaseService.fromSchema('advance_collection')
-            .select('advno')
-            .inFilter('adv_id', advIds.toList());
-        advNo = List<Map<String, dynamic>>.from(hdr as List)
-            .map((e) => e['advno']?.toString() ?? '')
-            .where((e) => e.isNotEmpty)
-            .join(', ');
-      }
-    } catch (_) {
-      // No advadjustment table yet — an ordinary receipt reprints unchanged.
     }
 
     try {

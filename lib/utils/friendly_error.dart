@@ -54,6 +54,12 @@ String friendlyError(Object e) {
         '${rule == null ? '' : ' (rule "$rule")'}. This usually means a '
         'database update has not been run yet — ask the administrator.';
   }
+  // A number too big for its column (22003, numeric field overflow): in
+  // practice a mistyped amount -- a 19-digit fee once reached the database
+  // and the counter was told only "something went wrong".
+  if (lower.contains('22003') || lower.contains('numeric field overflow')) {
+    return 'An amount is too large to save. Check the amounts and try again.';
+  }
   if (lower.contains('already paid') || lower.contains('p0001')) {
     // Raised by process_grouped_payment's balance guard
     final match = RegExp(r"Demand \d+ is already paid").firstMatch(s);

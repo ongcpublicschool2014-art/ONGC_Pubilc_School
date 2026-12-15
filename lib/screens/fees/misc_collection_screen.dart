@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +7,7 @@ import 'package:printing/printing.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/class_sort.dart';
 import '../../utils/auth_provider.dart';
+import '../../utils/amount_input.dart';
 import '../../utils/friendly_error.dart';
 import '../../services/supabase_service.dart';
 import '../../services/paytm_service.dart';
@@ -2246,7 +2246,7 @@ class _MiscCollectionScreenState extends State<MiscCollectionScreen> {
         SizedBox(width: 12.w),
         Expanded(flex: 3, child: TextField(
           controller: line.amount, style: _txt, textAlign: TextAlign.right, keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+          inputFormatters: const [AmountInputFormatter()],
           decoration: _dec('0.00').copyWith(
             enabledBorder: needsType
                 ? OutlineInputBorder(

@@ -19,6 +19,7 @@ import '../../widgets/app_ui.dart';
 import '../../widgets/app_vertical_scrollbar.dart';
 import '../../widgets/empty_state.dart';
 import '../transport/transport_master_panel.dart';
+import '../../utils/dispose_later.dart';
 
 /// STAFF DETAILS -- laid out like Student Details (user, 2026-11-23): a
 /// column of groups on the left (All Staff, each designation, Not This Year,
@@ -874,7 +875,7 @@ class StaffProfileState extends State<StaffProfile> {
         },
       ),
     );
-    name.dispose();
+    disposeAfterPopup(name);
     if (added != null) _changed();
     return added;
   }

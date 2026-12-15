@@ -1258,7 +1258,8 @@ void main() {
   group('menu', () {
     test('an ATTENDANCE section with the four menus the server checks', () {
       final items = kAppNavItems.where((i) => i.section == 'ATTENDANCE').map((i) => i.label).toList();
-      expect(items, ['Attendance Entry', 'Leave & Out-pass', 'Attendance Report', 'Attendance Setup']);
+      // The report last, in its Reports group (user, 2026-12-14: "group reports inside their menu").
+      expect(items, ['Attendance Entry', 'Leave & Out-pass', 'Attendance Setup', 'Attendance Report']);
       expect(kSectionMeta.containsKey('ATTENDANCE'), isTrue);
       expect(kModuleOfSection['ATTENDANCE']?.$1, 'ATT');
     });

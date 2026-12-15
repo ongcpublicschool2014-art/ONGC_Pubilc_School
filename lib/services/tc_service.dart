@@ -25,6 +25,26 @@ class TcService {
     return [for (final x in (res as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
   }
 
+  /// Of [list]'s rows: students whose TC certificate is APPROVED (not
+  /// cancelled) while they are still on the rolls -- the leaving status only
+  /// applies when the certificate is printed (school_tc_status_on_approval).
+  /// stu_id -> stuclass. The dashboard leaves them out of its student count
+  /// (user, 2026-12-14: "approved enough, no need to wait for print").
+  static Map<int, String> approvedStillOnRolls(List<Map<String, dynamic>> rows) {
+    int n(Object? v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
+    final out = <int, String>{};
+    for (final r in rows) {
+      final cert = r['cert'], student = r['student'];
+      if (cert is! Map || student is! Map) continue;
+      if (n(cert['approval']) != 1 || n(cert['cancelled']) != 0) continue;
+      if (n(student['activestatus']) != 1 || n(student['preadmission']) != 0) continue;
+      final id = n(r['stu_id'] ?? student['stu_id']);
+      if (id == 0) continue;
+      out[id] = '${r['stuclass'] ?? student['stuclass'] ?? ''}'.trim();
+    }
+    return out;
+  }
+
   static Future<int> save(int stuId, String serial, Map<String, String> fields) async {
     final res = await SupabaseService.client.rpc('save_tc_certificate', params: {
       'p_token': _token, 'p_stu_id': stuId, 'p_tcserial': serial, 'p_fields': fields,

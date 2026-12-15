@@ -385,6 +385,32 @@ class _ModuleControlScreenState extends State<ModuleControlScreen> {
     final ins = _institutions.where((r) => r['ins_id'] == _insId).firstOrNull;
     final groups = switchableMenus(school: _school);
     final offCount = _off.length;
+    // In the sidebar's order, under its headings (kMenuGroups: Students &
+    // Staff, Accounts, Transport, Administration) -- user, 2026-12-14: "also
+    // update this like menu". Ties keep their first-seen order.
+    final firstSeen = {for (final (n, k) in groups.keys.indexed) k: n};
+    final order = groups.keys.toList()
+      ..sort((a, b) {
+        final c = menuSectionRank(a).compareTo(menuSectionRank(b));
+        return c != 0 ? c : firstSeen[a]!.compareTo(firstSeen[b]!);
+      });
+    // The heading over module [n] when it starts a titled group.
+    String? headingOf(int n) {
+      final g = menuGroupOf(order[n]);
+      if (n > 0 && menuGroupOf(order[n - 1]) == g) return null;
+      final title = g < kMenuGroups.length ? kMenuGroups[g].$1 : '';
+      return title.isEmpty ? null : title;
+    }
+
+    // A heading's menus: (on, total) over its modules.
+    (int, int) groupCount(int g) {
+      final items = [
+        for (final k in order)
+          if (menuGroupOf(k) == g) ...groups[k]!
+      ];
+      return (items.where((i) => !_off.contains(i.label)).length, items.length);
+    }
+
     return Container(
       padding: EdgeInsets.all(AppUI.cardPad),
       decoration: AppUI.card(),
@@ -405,7 +431,17 @@ class _ModuleControlScreenState extends State<ModuleControlScreen> {
               ? AppUI.empty(title: 'No institution selected', why: 'Pick an institution on the left.', icon: 'buildings-2')
               : _loadingIns
                   ? const Center(child: CircularProgressIndicator())
-                  : ListView(children: [for (final e in groups.entries) _moduleTile(e.key, e.value)]),
+                  : ListView(children: [
+                      for (final (n, key) in order.indexed) ...[
+                        if (headingOf(n) case final title?)
+                          AppUI.menuGroupHeading(title,
+                              on: groupCount(menuGroupOf(key)).$1,
+                              total: groupCount(menuGroupOf(key)).$2,
+                              first: n == 0,
+                              key: ValueKey('module-heading-$title')),
+                        _moduleTile(key, groups[key]!),
+                      ],
+                    ]),
         ),
         SizedBox(height: 12.h),
         Row(children: [
@@ -486,31 +522,81 @@ class _ModuleControlScreenState extends State<ModuleControlScreen> {
           Padding(
             padding: EdgeInsets.fromLTRB(60.w, 0, 14.w, 10.h),
             child: Column(children: [
-              for (final i in items)
-                Row(children: [
-                  AppIcon(i.icon, size: 16, color: _off.contains(i.label) ? AppColors.textLight : AppColors.primary),
-                  SizedBox(width: 10.w),
-                  Expanded(
-                    // the sidebar's name (e.g. "Optional Fee Import" on a school); the key stays i.label
-                    child: Text(i.navTitle,
-                        style: AppUI.body.copyWith(color: _off.contains(i.label) ? AppColors.textSecondary : AppColors.textPrimary)),
+              // As in the sidebar: a module's reports in their own group
+              // (Reports), split into kinds on Fees (COLLECTION, ...).
+              for (final (n, i) in items.indexed) ...[
+                if (i.group case final g? when n == 0 || items[n - 1].group != g)
+                  _menuGroupRow(section, g, [
+                    for (final x in items)
+                      if (x.group == g) x
+                  ]),
+                if (i.subGroup case final cap? when n == 0 || items[n - 1].subGroup != cap)
+                  Padding(
+                    key: ValueKey('module-caption-$section/$cap'),
+                    padding: EdgeInsets.only(left: 26.w),
+                    child: AppUI.menuCaption(cap, top: 8, bottom: 2),
                   ),
-                  if (kAlwaysOnMenus.contains(i.label))
-                    Tooltip(
-                      message: 'Always on: the school must be able to manage its own logins.',
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Text('Always on', style: AppUI.muted),
-                        const Switch(value: true, onChanged: null),
-                      ]),
-                    )
-                  else
-                    Switch(
-                      value: !_off.contains(i.label),
-                      onChanged: _saving ? null : (v) => setState(() => v ? _off.remove(i.label) : _off.add(i.label)),
+                Padding(
+                  padding: EdgeInsets.only(left: i.group != null ? 26.w : 0),
+                  child: Row(children: [
+                    AppIcon(i.icon, size: 16, color: _off.contains(i.label) ? AppColors.textLight : AppColors.primary),
+                    SizedBox(width: 10.w),
+                    Expanded(
+                      // the sidebar's name (e.g. "Optional Fee Import" on a school); the key stays i.label
+                      child: Text(i.navTitle,
+                          style: AppUI.body.copyWith(color: _off.contains(i.label) ? AppColors.textSecondary : AppColors.textPrimary)),
                     ),
-                ]),
+                    if (kAlwaysOnMenus.contains(i.label))
+                      Tooltip(
+                        message: 'Always on: the school must be able to manage its own logins.',
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Text('Always on', style: AppUI.muted),
+                          const Switch(value: true, onChanged: null),
+                        ]),
+                      )
+                    else
+                      Switch(
+                        value: !_off.contains(i.label),
+                        onChanged: _saving ? null : (v) => setState(() => v ? _off.remove(i.label) : _off.add(i.label)),
+                      ),
+                  ]),
+                ),
+              ],
             ]),
           ),
+      ]),
+    );
+  }
+
+  /// The row over a group of a module's menus (its Reports): the group's
+  /// icon and name, how many are on, and one switch for all of them.
+  Widget _menuGroupRow(String section, String group, List<AppNavItem> members) {
+    final free = members.where((i) => !kAlwaysOnMenus.contains(i.label)).toList();
+    final onCount = members.where((i) => !_off.contains(i.label)).length;
+    final allOff = free.isNotEmpty && free.every((i) => _off.contains(i.label));
+    return Padding(
+      key: ValueKey('module-group-$section/$group'),
+      padding: EdgeInsets.only(top: 6.h),
+      child: Row(children: [
+        AppIcon(kNavGroupIcons[group] ?? 'folder', size: 16, color: allOff ? AppColors.textLight : AppColors.primary),
+        SizedBox(width: 10.w),
+        Text(group, style: AppUI.label.copyWith(color: allOff ? AppColors.textSecondary : AppColors.textPrimary)),
+        SizedBox(width: 8.w),
+        Text(onCount == members.length ? 'All ${members.length} on' : '$onCount of ${members.length} on', style: AppUI.muted),
+        const Spacer(),
+        Tooltip(
+          message: allOff ? 'Switch all $group on' : 'Switch all $group off',
+          child: Switch(
+            value: !allOff,
+            onChanged: _saving || free.isEmpty
+                ? null
+                : (v) => setState(() {
+                      for (final i in free) {
+                        v ? _off.remove(i.label) : _off.add(i.label);
+                      }
+                    }),
+          ),
+        ),
       ]),
     );
   }

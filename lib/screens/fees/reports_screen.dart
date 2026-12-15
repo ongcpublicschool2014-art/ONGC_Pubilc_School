@@ -1307,50 +1307,54 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
       // Keyed on paynumber, not paymethod='Advance Adjustment': that test only
       // ever caught an advance covering a whole bill, and missed every
       // adjustment riding on the cashier's own receipt.
-      try {
-        final adj = await SupabaseService.fetchAll(() => SupabaseService
-            .fromSchema('advadjustment')
-            .select('paynumber, demfeetype, adjustamount')
-            .eq('ins_id', insId)
-            .eq('activestatus', 1)
-            .gte('adjustdate', d(_dailyFrom!))
-            .lte('adjustdate', d(_dailyTo!)));
-        final adjTotal = <String, double>{};
-        for (final r in adj) {
-          final no = r['paynumber']?.toString() ?? '';
-          if (no.isEmpty) continue;
-          adjTotal[no] =
-              (adjTotal[no] ?? 0) + ((r['adjustamount'] as num?)?.toDouble() ?? 0);
-        }
-        if (adjTotal.isNotEmpty) {
-          void net(List<Map<String, dynamic>> target) {
-            for (final row in target) {
-              final no = row['paynumber']?.toString() ?? '';
-              final off = adjTotal[no];
-              if (off == null || off <= 0) continue;
-              // Kept on the row for the ADJUSTED column. Without it the money
-              // simply disappeared between the fee columns and the total, and
-              // a receipt settled entirely from an advance listed as a blank
-              // line with nothing to explain it.
-              row['adjusted'] = ((row['adjusted'] as num?)?.toDouble() ?? 0) + off;
-              // total and the fee-type columns stay as they are: they say what
-              // the receipt SETTLED. Only the money columns come down, and they
-              // do it by subtracting ADJUSTED rather than by rewriting this.
-              if (((row['total'] as num?)?.toDouble() ?? 0) - off <= 0.005) {
-                // Nothing came in for it today. Still LISTED — a cashier
-                // looking for the receipt must find it — and flagged, so the
-                // Type column explains a Net Amt of zero.
-                row['type'] = 'Advance Adjusted';
+      //
+      // Not on a school: advadjustment was removed there (2026-12-14).
+      if (!isSchool) {
+        try {
+          final adj = await SupabaseService.fetchAll(() => SupabaseService
+              .fromSchema('advadjustment')
+              .select('paynumber, demfeetype, adjustamount')
+              .eq('ins_id', insId)
+              .eq('activestatus', 1)
+              .gte('adjustdate', d(_dailyFrom!))
+              .lte('adjustdate', d(_dailyTo!)));
+          final adjTotal = <String, double>{};
+          for (final r in adj) {
+            final no = r['paynumber']?.toString() ?? '';
+            if (no.isEmpty) continue;
+            adjTotal[no] =
+                (adjTotal[no] ?? 0) + ((r['adjustamount'] as num?)?.toDouble() ?? 0);
+          }
+          if (adjTotal.isNotEmpty) {
+            void net(List<Map<String, dynamic>> target) {
+              for (final row in target) {
+                final no = row['paynumber']?.toString() ?? '';
+                final off = adjTotal[no];
+                if (off == null || off <= 0) continue;
+                // Kept on the row for the ADJUSTED column. Without it the money
+                // simply disappeared between the fee columns and the total, and
+                // a receipt settled entirely from an advance listed as a blank
+                // line with nothing to explain it.
+                row['adjusted'] = ((row['adjusted'] as num?)?.toDouble() ?? 0) + off;
+                // total and the fee-type columns stay as they are: they say what
+                // the receipt SETTLED. Only the money columns come down, and they
+                // do it by subtracting ADJUSTED rather than by rewriting this.
+                if (((row['total'] as num?)?.toDouble() ?? 0) - off <= 0.005) {
+                  // Nothing came in for it today. Still LISTED — a cashier
+                  // looking for the receipt must find it — and flagged, so the
+                  // Type column explains a Net Amt of zero.
+                  row['type'] = 'Advance Adjusted';
+                }
               }
             }
-          }
 
-          net(rows);
-          net(unrecList2);
-          net(unrecRows);
+            net(rows);
+            net(unrecList2);
+            net(unrecRows);
+          }
+        } catch (e) {
+          debugPrint('daily collection advance netting error: $e');
         }
-      } catch (e) {
-        debugPrint('daily collection advance netting error: $e');
       }
 
       // Merge CANCELLED (voided) receipts so they're LISTED for audit, marked
@@ -4132,24 +4136,31 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
       }
     }
     if (demIds.isNotEmpty) {
-      try {
-        final rows = await SupabaseService.fetchAll(() => SupabaseService
-            .fromSchema('advadjustment')
-            .select('pay_id, dem_id, adjustamount, adjustdate, paynumber')
-            .eq('ins_id', insId)
-            .eq('activestatus', 1)
-            .inFilter('dem_id', demIds));
-        for (final r in rows) {
-          x.addAdvance(r['dem_id'], r['pay_id'], r['adjustamount'], false,
-              r['paynumber'], r['adjustdate']);
+      // (no advadjustment on a school since 2026-12-14)
+      if (!isSchool) {
+        try {
+          final rows = await SupabaseService.fetchAll(() => SupabaseService
+              .fromSchema('advadjustment')
+              .select('pay_id, dem_id, adjustamount, adjustdate, paynumber')
+              .eq('ins_id', insId)
+              .eq('activestatus', 1)
+              .inFilter('dem_id', demIds));
+          for (final r in rows) {
+            x.addAdvance(r['dem_id'], r['pay_id'], r['adjustamount'], false,
+                r['paynumber'], r['adjustdate']);
+          }
+        } catch (e) {
+          debugPrint('ledger advance adjustments: $e');
         }
-      } catch (e) {
-        debugPrint('ledger advance adjustments: $e');
       }
       try {
+        // A school reconcile raises no receipt: its advreconcile has had no
+        // pay_id since 2026-12-14, so every line is credited on its own.
         final rows = await SupabaseService.fetchAll(() => SupabaseService
             .fromSchema('advreconcile')
-            .select('pay_id, dem_id, amount, advno, ac_id, createdat, reversedat')
+            .select(isSchool
+                ? 'dem_id, amount, advno, ac_id, createdat, reversedat'
+                : 'pay_id, dem_id, amount, advno, ac_id, createdat, reversedat')
             .eq('ins_id', insId)
             .eq('activestatus', 1)
             .inFilter('dem_id', demIds));
@@ -7727,7 +7738,8 @@ class _ReportsScreenState extends State<ReportsScreen> with SingleTickerProvider
         .map((a) => (a['adv_id'] as num?)?.toInt())
         .whereType<int>()
         .toList();
-    if (insId == null || ids.isEmpty) return byAdv;
+    // (no advadjustment on a school since 2026-12-14)
+    if (insId == null || ids.isEmpty || isSchool) return byAdv;
     try {
       final adj = await SupabaseService.fetchAll(() => SupabaseService
           .fromSchema('advadjustment')

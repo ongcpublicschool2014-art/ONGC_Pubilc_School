@@ -43,6 +43,10 @@ class _RefundRow {
   /// anything earlier vouchers already returned. It is the ceiling for both
   /// the Refund and Adjustment fields.
   final double feeAmount;
+  /// The advance line this row gives back (advance_detail.advd_id) -- an
+  /// advance receipt shows one row per term / fee type it paid. Null on a fee
+  /// receipt, and on an advance saved without lines.
+  final int? advdId;
   final TextEditingController refundCtrl;
   final TextEditingController adjustCtrl;
   final TextEditingController reasonCtrl;
@@ -53,6 +57,7 @@ class _RefundRow {
     required this.feeType,
     required this.feeGroup,
     required this.feeAmount,
+    this.advdId,
   })  : refundCtrl = TextEditingController(),
         adjustCtrl = TextEditingController(),
         reasonCtrl = TextEditingController();
@@ -116,6 +121,9 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
       : _receipts.where((r) => ReceiptInfo.typeText(r, _feeKinds) == _rType).toList();
   int? _selectedPayId;
   List<_RefundRow> _rows = [];
+  /// The selected advance shows its term / fee type lines (the database has
+  /// advance_refund_lines), so a refund is saved line by line.
+  bool _advanceByLine = false;
 
   static String _receiptKey(Map<String, dynamic> r) =>
       r['adv_id'] != null ? 'A:${r['adv_id']}' : 'P:${r['pay_id']}';
@@ -405,6 +413,9 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
   /// the advance, not to the student's hand.
   Future<Map<int, double>> _settledFromAdvance(int payId) async {
     final out = <int, double>{};
+    // A school has no advadjustment (removed 2026-12-14): nothing on its
+    // receipts is ever settled from this year's advance.
+    if (isSchool) return out;
     try {
       final rows = await SupabaseService.fromSchema('advadjustment')
           .select('dem_id, adjustamount')
@@ -474,21 +485,44 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
             (x) => (x['adv_id'] as num?)?.toInt() == advId,
             orElse: () => const {});
         final left = (r['balanceamount'] as num?)?.toDouble() ?? 0;
-        // ONE line. An advance is a single sum held against the student, not a
-        // set of demands, so there is nothing to spread a refund across: what
-        // can come back is simply what is left of it.
-        final rows = [
-          _RefundRow(
-            demId: 0,
-            term: 'Advance',
-            feeType: 'ADVANCE',
-            feeGroup: r['advtype']?.toString() == 'A' ? 'Admission' : 'Student',
-            feeAmount: left > 0 ? left : 0,
-          )
-        ];
-        if (!mounted) return;
+        // One row per term / fee type the advance paid (user, 2026-12-14:
+        // "term feetype for advance"), each with what is still left on it --
+        // the server's rule, the same one Year End carries forward with
+        // (school_advance_refund_lines.sql). A line with nothing left is not
+        // shown.
+        final token = context.read<AuthProvider>().sessionToken;
+        final lines = (token == null || token.isEmpty || advId == null)
+            ? null
+            : await SupabaseService.advanceRefundLines(token: token, advId: advId);
+        final rows = lines == null
+            // A database without the line rule: the advance as ONE line, as
+            // before -- what can come back is simply what is left of it.
+            ? [
+                _RefundRow(
+                  demId: 0,
+                  term: 'Advance',
+                  feeType: 'ADVANCE',
+                  feeGroup: r['advtype']?.toString() == 'A' ? 'Admission' : 'Student',
+                  feeAmount: left > 0 ? left : 0,
+                )
+              ]
+            : [
+                for (final l in lines)
+                  if (((l['left'] as num?)?.toDouble() ?? 0) > 0.009)
+                    _RefundRow(
+                      demId: 0,
+                      term: '${l['term'] ?? ''}'.trim().isEmpty ? 'Advance' : '${l['term']}'.trim(),
+                      feeType: '${l['feetype'] ?? ''}'.trim().isEmpty ? 'ADVANCE' : '${l['feetype']}'.trim(),
+                      feeGroup: '',
+                      feeAmount: (l['left'] as num).toDouble(),
+                      advdId: (l['advd_id'] as num?)?.toInt(),
+                    ),
+              ];
+        // another receipt picked meanwhile: its own load fills the grid
+        if (!mounted || _selectedKey != key) return;
         setState(() {
           _rows = rows;
+          _advanceByLine = lines != null;
           _loadingLines = false;
         });
         return;
@@ -588,10 +622,12 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
     }
 
     if (_isAdvanceSelected) {
-      if (totalAdjust > 0) {
-        _popup('Adjustment Not Applicable',
-            'An advance has no fee demand to adjust. Enter the amount to '
-            'give back under Refund Amount.',
+      // Keeping part of an advance needs the term / fee type lines (an older
+      // database takes one amount and would drop the kept part).
+      if (totalAdjust > 0 && !_advanceByLine) {
+        _popup('Adjustment Not Available',
+            'This database cannot record an amount kept from an advance yet. '
+            'Enter only the amount to give back under Refund Amount.',
             AppColors.warning, Icons.warning_amber_rounded);
         return;
       }
@@ -603,12 +639,26 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
       }
       setState(() => _saving = true);
       try {
-        // One RPC: it writes the voucher, its line and the advance's own
+        // One RPC: it writes the voucher, its lines and the advance's own
         // refund_amount in a single transaction, so a refund can never be
-        // recorded without the advance's balance moving with it.
+        // recorded without the advance's balance moving with it. With the
+        // term / fee type lines it gives back (amount) and keeps (adjust,
+        // with its reason) each line as entered, and opens the next-year fee
+        // it paid again; 'amount' is what an older database uses instead.
         final res = await SupabaseService.refundAdvance(token: token, header: {
           'adv_id': _selectedAdvId,
           'amount': totalRefund,
+          if (_advanceByLine)
+            'lines': [
+              for (final r in _rows)
+                if (r.refund > 0 || r.adjust > 0)
+                  {
+                    'advd_id': r.advdId,
+                    'amount': r.refund,
+                    'adjust': r.adjust,
+                    'reason': r.reasonCtrl.text.trim().isEmpty ? null : r.reasonCtrl.text.trim(),
+                  },
+            ],
           'refunddate': _refundDate.toIso8601String().split('T').first,
           'refundmode': _refundMode,
           'ban_id': _selectedBanId?.toString(),
@@ -628,9 +678,11 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
         if (!mounted) return;
         setState(() => _saving = false);
         final left = (res['balance_left'] as num?)?.toDouble() ?? 0;
+        final kept = (res['adjusted'] as num?)?.toDouble() ?? 0;
         _snack(
             'Refund ${res['doc_no'] ?? ''} saved • ₹${totalRefund.toStringAsFixed(2)} '
-            'off ${res['advno'] ?? 'the advance'} • ₹${left.toStringAsFixed(2)} still held.',
+            'given back${kept > 0 ? ', ₹${kept.toStringAsFixed(2)} kept' : ''} '
+            'from ${res['advno'] ?? 'the advance'} • ₹${left.toStringAsFixed(2)} still held.',
             AppColors.success);
         _newRecord();
       } catch (e) {
@@ -1507,17 +1559,15 @@ class _FeeRefundScreenState extends State<FeeRefundScreen> {
               SizedBox(width: 90.w, child: Text(r.term, style: c())),
               Expanded(flex: 3, child: Text(r.feeGroup.isEmpty ? r.feeType : '${r.feeType}  (${r.feeGroup})', style: AppUI.cell)),
               SizedBox(width: 100.w, child: Text(r.feeAmount.toStringAsFixed(2), textAlign: TextAlign.right, style: AppUI.money)),
-              SizedBox(width: 140.w, child: Padding(padding: EdgeInsets.symmetric(horizontal: 8.w), child: _amtField(r.refundCtrl, max: r.feeAmount, label: 'Refund'))),
+              // On an advance the adjustment is money the school keeps (e.g. a
+              // cancellation charge): given back + kept can't pass what is left.
+              SizedBox(width: 140.w, child: Padding(padding: EdgeInsets.symmetric(horizontal: 8.w), child: _amtField(r.refundCtrl, max: _isAdvanceSelected ? r.feeAmount - r.adjust : r.feeAmount, label: 'Refund'))),
               SizedBox(
                   width: 140.w,
                   child: Padding(
                       padding: EdgeInsets.symmetric(horizontal: 8.w),
-                      // An advance has no demand behind it to write off, so
-                      // only the refund half of the line applies.
-                      child: _isAdvanceSelected
-                          ? Text('—', textAlign: TextAlign.right, style: c())
-                          : _amtField(r.adjustCtrl,
-                              max: r.feeAmount - r.refund, label: 'Adjustment'))),
+                      child: _amtField(r.adjustCtrl,
+                          max: r.feeAmount - r.refund, label: 'Adjustment'))),
               Expanded(flex: 2, child: Padding(
                 padding: EdgeInsets.only(left: 8.w),
                 child: TextField(

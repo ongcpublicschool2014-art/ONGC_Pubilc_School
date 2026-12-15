@@ -11,10 +11,12 @@ import '../../utils/app_text.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/auth_provider.dart';
 import '../../utils/excel_theme.dart';
+import '../../utils/fee_kind.dart';
 import '../../utils/formatters.dart';
 import '../../utils/friendly_error.dart';
 import '../../utils/report_pdf_export.dart';
 import '../../utils/school_terms.dart';
+import '../../widgets/app_dropdown_field.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/classic_h_scrollbar.dart';
 import '../../widgets/app_multi_pick.dart';
@@ -28,10 +30,14 @@ import '../../utils/save_path.dart';
 ///           Net Demand | Collection W/O TC | Excess Collection from Paid &
 ///           left | Previous Arrears Collected | Total Collection | Previous
 ///           Advance | Excess Adv. from Paid and left | Arrears Carried Over
-///   Period  "DCB - CLASSWISE STATEMENT ..." with PERIOD : From TO To -- the
-///           terms falling in the period, adding Addl. Demand, Advance
-///           Collections for next Terms, Previous Advance for next Terms and
-///           Advance Carried Over.
+///   Term    "DCB - CLASSWISE STATEMENT ..." with PERIOD : From TO To -- one
+///           term (or All Terms = the whole year), adding Addl. Demand,
+///           Advance Collections for next Terms, Previous Advance for next
+///           Terms and Advance Carried Over.
+///
+/// From and To are never typed: they are the year's dates, or the selected
+/// term's start and end (the year's when the term has none). The Regular /
+/// Optional choice narrows the fee types to that kind (feetype.type).
 ///
 /// One row per standard, then 'Misc / Arr' (arrears of earlier years and
 /// miscellaneous receipts), 'Refund', 'Year End TC' and 'Total', as the old
@@ -110,22 +116,27 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
 
   // filters
   bool _annual = true;
-  late DateTime _from;
-  late DateTime _to;
   late DateTime _yearFrom;
   late DateTime _yearTo;
-  final Set<String> _fees = {};
+  int? _termId; // null = All Terms
+  String _feeKind = ''; // '' = all kinds, else a feetype.type code (REG / OPT)
+  int _kindRev = 0; // bumps to put the kind dropdown back after a refused pick
+  final Set<String> _fees = {}; // empty = every fee type (of the kind)
 
   // masters
   List<(String, String)> _feeTypes = []; // (fee type, short name), in order
+  List<({int id, String name, DateTime? start, DateTime? end})> _terms = [];
+  Map<String, String> _kindByName = {}; // FEE TYPE (upper) -> feetype.type
   String _insName = '', _insAddress = '', _insCity = '', _yearLabel = '';
 
   // result (of the last run; the layout follows the run, not the switch)
   bool _loading = true, _running = false, _exporting = false;
+  int _runSeq = 0; // only the latest run's answer is shown
   String? _error;
   List<_Line> _lines = [];
   bool _ranAnnual = true;
   DateTime? _ranFrom, _ranTo;
+  String? _ranTerm; // the term's name when one term ran
   Set<String> _ranFees = {};
   double _pendingRecon = 0;
   int _awaitCount = 0;
@@ -145,8 +156,8 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
     final now = DateTime.now();
     final y = start ?? (now.month >= 4 ? now.year : now.year - 1);
     _yearLabel = label.isNotEmpty ? label : '$y-${y + 1}';
-    _yearFrom = _from = DateTime(y, 4, 1);
-    _yearTo = _to = DateTime(y + 1, 3, 31);
+    _yearFrom = DateTime(y, 4, 1);
+    _yearTo = DateTime(y + 1, 3, 31);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadMasters());
   }
 
@@ -164,6 +175,8 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
     try {
       final insId = context.read<AuthProvider>().insId ?? 1;
       final info = await SupabaseService.getInstitutionInfo(insId);
+      final kinds = await SupabaseService.getFeeKindMaps(insId);
+      final terms = await _loadTerms(insId);
       if (!mounted) return;
       final parts =
           (info.address ?? '').replaceAll('\n', ', ').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
@@ -171,6 +184,9 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
         _insName = info.name ?? '';
         if (parts.length > 1) _insCity = parts.removeLast();
         _insAddress = parts.join(', ');
+        _kindByName = kinds.byName;
+        _terms = terms;
+        if (!_terms.any((t) => t.id == _termId)) _termId = null;
         _loading = false;
       });
       _run();
@@ -182,6 +198,85 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
         });
       }
     }
+  }
+
+  /// The terms of the year, earliest first. A term list that will not load
+  /// leaves just All Terms rather than failing the report.
+  static Future<List<({int id, String name, DateTime? start, DateTime? end})>> _loadTerms(int insId) async {
+    try {
+      final rows = await SupabaseService.fromSchema('semester')
+          .select('sem_id, semname, semstart, semend')
+          .eq('ins_id', insId)
+          .eq('activestatus', 1);
+      DateTime? d(dynamic v) => DateTime.tryParse('${v ?? ''}');
+      final list = [
+        for (final r in rows as List)
+          if ((r['sem_id'] as num?) != null)
+            (
+              id: (r['sem_id'] as num).toInt(),
+              name: '${r['semname'] ?? ''}'.trim(),
+              start: d(r['semstart']),
+              end: d(r['semend']),
+            )
+      ];
+      list.sort((a, b) {
+        final c = (a.start ?? DateTime(9999)).compareTo(b.start ?? DateTime(9999));
+        return c != 0 ? c : a.id.compareTo(b.id);
+      });
+      return list;
+    } catch (e) {
+      debugPrint('DCB terms: $e');
+      return [];
+    }
+  }
+
+  ({int id, String name, DateTime? start, DateTime? end})? get _term {
+    for (final t in _terms) {
+      if (t.id == _termId) return t;
+    }
+    return null;
+  }
+
+  /// From / To are never typed: the year's dates, or the selected term's
+  /// (the year's when the term has no dates in Fee Master).
+  DateTime get _from => _annual ? _yearFrom : (_term?.start ?? _yearFrom);
+  DateTime get _to => _annual ? _yearTo : (_term?.end ?? _yearTo);
+
+  // ── fee kind (Regular / Optional) ────────────────────────────────────────
+  /// A fee type's kind; one not in the fee type master (only in demands)
+  /// counts as the first kind, Regular.
+  String _kindOf(String ft) => _kindByName[ft.trim().toUpperCase()] ?? kFeeKinds.first.code;
+
+  String _kindName(String code) =>
+      kFeeKinds.firstWhere((k) => k.code == code, orElse: () => (code: code, label: code)).label;
+
+  /// The fee types the Fee Type picker offers: all, or those of the kind.
+  List<String> get _kindTypes =>
+      [for (final f in _feeTypes) if (_feeKind.isEmpty || _kindOf(f.$1) == _feeKind) f.$1];
+
+  /// What the report is run for: null = every fee type.
+  List<String>? get _feesToSend {
+    if (_fees.isNotEmpty) return _fees.toList();
+    if (_feeKind.isEmpty) return null;
+    final types = _kindTypes;
+    // A kind that holds every fee type is the same as all of them.
+    return types.length == _feeTypes.length && _feeTypes.isNotEmpty ? null : types;
+  }
+
+  void _setKind(String? code) {
+    final kind = code ?? '';
+    if (kind == _feeKind) return;
+    if (kind.isNotEmpty && _feeTypes.isNotEmpty && !_feeTypes.any((f) => _kindOf(f.$1) == kind)) {
+      setState(() => _kindRev++); // put the dropdown back
+      _snack('No fee type is marked ${_kindName(kind)}. Mark it under Fee Master > Fee Type (Reg/Opt).',
+          AppColors.warning);
+      return;
+    }
+    setState(() {
+      _feeKind = kind;
+      _fees.clear();
+    });
+    _run();
   }
 
   String _ymd(DateTime d) =>
@@ -197,35 +292,46 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
   }
 
   Future<void> _run() async {
-    final from = _annual ? _yearFrom : _from;
-    final to = _annual ? _yearTo : _to;
+    final annual = _annual;
+    final from = _from;
+    final to = _to;
+    final term = annual ? null : _term;
     if (to.isBefore(from)) {
-      _snack('The To date is before the From date. Select a To date on or after the From date.', AppColors.warning);
+      _snack('The term ${term?.name ?? ''} ends before it starts. Correct its dates in Fee Master > Term.',
+          AppColors.warning);
       return;
     }
+    final sent = _feesToSend;
+    if (sent != null && sent.isEmpty) {
+      _snack('No fee type is marked ${_kindName(_feeKind)}. Mark it under Fee Master > Fee Type (Reg/Opt).',
+          AppColors.warning);
+      return;
+    }
+    final seq = ++_runSeq;
     setState(() => _running = true);
     try {
       final res = await SupabaseService.client.rpc('rpt_dcb_classwise', params: {
         'p_token': SupabaseService.sessionToken,
         'p_from': _ymd(from),
         'p_to': _ymd(to),
-        'p_annual': _annual,
-        'p_fee_types': _fees.isEmpty ? null : _fees.toList(),
+        'p_annual': annual,
+        'p_fee_types': sent,
       });
       final j = Map<String, dynamic>.from(res as Map);
       final feeTypes = [
         for (final f in (j['feetypes'] as List? ?? const [])) ('${(f as Map)['ft']}', '${f['short'] ?? f['ft']}')
       ];
-      final lines = _build(j, _annual);
-      if (!mounted) return;
+      final lines = _build(j, annual);
+      if (!mounted || seq != _runSeq) return;
       setState(() {
         _feeTypes = feeTypes;
         _fees.removeWhere((f) => !feeTypes.any((t) => t.$1 == f));
         _lines = lines;
-        _ranAnnual = _annual;
+        _ranAnnual = annual;
         _ranFrom = from;
         _ranTo = to;
-        _ranFees = {..._fees};
+        _ranTerm = term?.name;
+        _ranFees = {...?sent};
         _pendingRecon = _num(j['pending_recon']);
         final aw = j['awaiting_approval'] is Map ? j['awaiting_approval'] as Map : const {};
         _awaitCount = _num(aw['count']).toInt();
@@ -233,9 +339,9 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
         _error = null;
       });
     } catch (e) {
-      if (mounted) _snack(AppText.couldNot('load the DCB statement', friendlyError(e)), AppColors.error);
+      if (mounted && seq == _runSeq) _snack(AppText.couldNot('load the DCB statement', friendlyError(e)), AppColors.error);
     } finally {
-      if (mounted) setState(() => _running = false);
+      if (mounted && seq == _runSeq) setState(() => _running = false);
     }
   }
 
@@ -311,7 +417,7 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
 
   String get _title => _ranAnnual
       ? 'ANNUAL DCB - CLASSWISE STATEMENT  $_yearLabel'
-      : 'DCB - CLASSWISE STATEMENT${_wholeYear ? ' FOR ALL TERM' : ''}  $_yearLabel';
+      : 'DCB - CLASSWISE STATEMENT${_ranTerm != null ? ' FOR ${_ranTerm!.toUpperCase()}' : (_wholeYear ? ' FOR ALL TERM' : '')}  $_yearLabel';
 
   String get _periodLine =>
       _ranFrom == null || _ranTo == null ? '' : 'PERIOD : ${_slash(_ranFrom!)} TO ${_slash(_ranTo!)}';
@@ -470,25 +576,65 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
   BuildContext? _anchor;
 
   Future<void> _pickFees() async {
+    final options = _kindTypes;
+    if (options.isEmpty) {
+      return _snack(
+          _feeKind.isEmpty
+              ? 'No fee types yet. Refresh once the fee types are set up.'
+              : 'No fee type is marked ${_kindName(_feeKind)}.',
+          AppColors.warning);
+    }
     final picked = await showAppMultiPick<String>(
       context,
       anchor: _anchor,
-      title: 'Select Fee Types',
+      title: _feeKind.isEmpty ? 'Select Fee Types' : 'Select ${_kindName(_feeKind)} Fee Types',
       searchHint: 'Search fee type',
-      groups: [('', [for (final f in _feeTypes) (f.$1, f.$1)])],
+      groups: [('', [for (final f in options) (f, f)])],
       selected: _fees,
     );
     if (picked == null || !mounted) return;
     setState(() => _fees
       ..clear()
-      ..addAll(picked.length == _feeTypes.length ? const <String>{} : picked));
+      ..addAll(picked.length == options.length ? const <String>{} : picked));
     _run();
   }
 
-  String get _feeLabel =>
-      _fees.isEmpty ? 'All Fee Types' : (_fees.length == 1 ? _fees.first : '${_fees.length} fee types selected');
+  String get _feeLabel => _fees.isEmpty
+      ? (_feeKind.isEmpty ? 'All Fee Types' : 'All ${_kindName(_feeKind)} Fee Types')
+      : (_fees.length == 1 ? _fees.first : '${_fees.length} fee types selected');
 
-  /// One half of the Annual / Period switch.
+  /// A filter dropdown in the shared field look; [items] are (value, label),
+  /// the first one the "All ..." choice.
+  Widget _drop<T>(String label, Key key, T value, List<(T, String)> items, ValueChanged<T?> onChanged,
+          {required bool filled}) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        AppUI.fieldLabel(label),
+        AppDropdownField<T>(
+          key: key,
+          initialValue: items.any((e) => e.$1 == value) ? value : items.first.$1,
+          isExpanded: true,
+          dropdownColor: Colors.white,
+          borderRadius: BorderRadius.circular(12.r),
+          icon: Icon(Icons.arrow_drop_down, color: AppColors.ink3, size: 22.sp),
+          decoration: AppUI.field(context, items.first.$2, filled: filled),
+          items: [
+            for (final e in items)
+              DropdownMenuItem<T>(
+                  value: e.$1, child: Text(e.$2, overflow: TextOverflow.ellipsis, style: AppUI.fieldText(context))),
+          ],
+          selectedItemBuilder: (_) => [
+            for (final e in items)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(e.$2,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.fieldText(context, filled: filled)),
+              ),
+          ],
+          onChanged: onChanged,
+        ),
+      ]);
+
+  /// One half of the Annual / Term switch.
   Widget _seg(String label, bool on, VoidCallback onTap) => InkWell(
         borderRadius: BorderRadius.circular(AppUI.controlRadius),
         onTap: _running ? null : onTap,
@@ -505,31 +651,17 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
         ),
       );
 
-  Widget _dateField(String label, DateTime value, ValueChanged<DateTime>? onPick) => Column(
+  /// From / To: shown, never typed -- they follow the statement and term.
+  Widget _dateField(String label, DateTime value) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           AppUI.fieldLabel(label),
-          InkWell(
-            borderRadius: BorderRadius.circular(AppUI.controlRadius),
-            onTap: onPick == null || _running
-                ? null
-                : () async {
-                    final p = await showDatePicker(
-                      context: context,
-                      initialDate: value,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime(DateTime.now().year + 5),
-                    );
-                    if (p != null) onPick(p);
-                  },
-            child: InputDecorator(
-              decoration: AppUI.field(context, '').copyWith(
-                suffixIcon: Icon(Icons.calendar_today_outlined, size: 15.sp, color: AppColors.textSecondary),
-              ),
-              child: Text(formatDmy(value),
-                  style: AppUI.fieldText(context).copyWith(color: onPick == null ? AppColors.textLight : null)),
+          InputDecorator(
+            decoration: AppUI.field(context, '').copyWith(
+              suffixIcon: Icon(Icons.lock_outline, size: 15.sp, color: AppColors.textLight),
             ),
+            child: Text(formatDmy(value), style: AppUI.fieldText(context).copyWith(color: AppColors.textSecondary)),
           ),
         ],
       );
@@ -557,7 +689,7 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
         AppUI.cardHeader(
           icon: 'chart-2',
           title: 'DCB Statement',
-          subtitle: schoolTerm('Demand, collection and balance per course, annual or for a period'),
+          subtitle: schoolTerm('Demand, collection and balance per course, annual or for a term'),
           trailing: [
             OutlinedButton.icon(
               style: AppUI.secondary(context),
@@ -585,38 +717,46 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
                 _run();
               }),
               SizedBox(width: 6.w),
-              _seg('Period', !_annual, () {
+              _seg('Term', !_annual, () {
                 if (!_annual) return;
                 setState(() => _annual = false);
                 _run();
               }),
             ]),
           ]),
+          if (!_annual) ...[
+            SizedBox(width: 12.w),
+            Expanded(
+              flex: 2,
+              child: _drop<int?>(
+                'Term',
+                ValueKey('dcb-term-$_termId-${_terms.length}'),
+                _termId,
+                [(null, 'All Terms'), for (final t in _terms) (t.id, t.name.isEmpty ? 'Term ${t.id}' : t.name)],
+                (v) {
+                  if (v == _termId) return;
+                  setState(() => _termId = v);
+                  _run();
+                },
+                filled: _termId != null,
+              ),
+            ),
+          ],
+          SizedBox(width: 12.w),
+          Expanded(flex: 2, child: _dateField('From Date', _from)),
+          SizedBox(width: 12.w),
+          Expanded(flex: 2, child: _dateField('To Date', _to)),
           SizedBox(width: 12.w),
           Expanded(
             flex: 2,
-            child: _dateField(
-                'From Date',
-                _annual ? _yearFrom : _from,
-                _annual
-                    ? null
-                    : (d) {
-                        setState(() => _from = d);
-                        _run();
-                      }),
-          ),
-          SizedBox(width: 12.w),
-          Expanded(
-            flex: 2,
-            child: _dateField(
-                'To Date',
-                _annual ? _yearTo : _to,
-                _annual
-                    ? null
-                    : (d) {
-                        setState(() => _to = d);
-                        _run();
-                      }),
+            child: _drop<String>(
+              'Regular / Optional',
+              ValueKey('dcb-kind-$_feeKind-$_kindRev'),
+              _feeKind,
+              [('', 'All Fees'), for (final k in kFeeKinds) (k.code, k.label)],
+              _setKind,
+              filled: _feeKind.isNotEmpty,
+            ),
           ),
           SizedBox(width: 12.w),
           Expanded(
@@ -689,28 +829,11 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
                   tint: AppColors.warning)),
         ]),
         SizedBox(height: 12.h),
-        Container(
-          width: double.infinity,
-          padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
-          decoration: BoxDecoration(
-            color: AppColors.infoBg,
-            borderRadius: BorderRadius.circular(AppUI.controlRadius),
-            border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
-          ),
-          child: Row(children: [
-            Icon(Icons.info_outline, size: 15.sp, color: AppColors.info),
-            SizedBox(width: 8.w),
-            Expanded(
-              child: Text(
+        AppUI.infoNote(
                 schoolTerm('Students who took a TC are left out of the demand and the balance; what they paid shows '
                     'under Paid & left. Net Demand = Demand − Concession. Arrears Carried Over = Net Demand − '
                     'Collection − Previous Advance, plus any refund (a refund reopens the demand). '
-                    '${_annual ? 'Annual takes the whole year.' : 'Period takes the terms falling between From and To; earlier terms count as arrears, later ones as advance.'}'),
-                style: AppUI.muted.copyWith(color: AppColors.textSecondary, height: 1.35),
-              ),
-            ),
-          ]),
-        ),
+                    '${_annual ? 'Annual takes the whole year.' : 'Term takes the selected term (All Terms = the whole year); earlier terms count as arrears, later ones as advance.'}')),
         SizedBox(height: 12.h),
         Expanded(child: _table()),
         SizedBox(height: 8.h),
@@ -724,7 +847,7 @@ class _DcbClasswiseScreenState extends State<DcbClasswiseScreen> {
     if (_lines.isEmpty) {
       return AppUI.empty(
         title: 'Nothing to show yet',
-        why: 'Select the statement and the dates above, then Refresh.',
+        why: 'Select the statement and the term above, then Refresh.',
         icon: 'chart-2',
       );
     }

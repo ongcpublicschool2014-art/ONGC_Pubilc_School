@@ -21,6 +21,7 @@ import '../../widgets/app_ui.dart';
 import '../../widgets/app_search_field.dart';
 import '../../widgets/focusable_tap.dart';
 import '../../widgets/app_dropdown_field.dart';
+import '../../utils/dispose_later.dart';
 
 /// Admission module — master/detail.
 /// New admissions are captured into the PUBLIC `admission` table. An admin
@@ -743,7 +744,7 @@ class _AdmissionScreenState extends State<AdmissionScreen> {
         );
       }),
     );
-    search.dispose();
+    disposeAfterPopup(search);
     if (picked == null || !mounted) return;
     _applySibling(picked);
   }
@@ -1124,8 +1125,57 @@ class _AdmissionScreenState extends State<AdmissionScreen> {
     return true;
   }
 
+  /// An allocated student whose Pay In Charge mobile is changed to one that
+  /// another family already has JOINS that family on save (save_admission ->
+  /// _admission_move_family, setup part 110): one parent record and one
+  /// parent-app login, and that family's parent details. It used to rewrite
+  /// the student's own family to the number -- two parent rows on one mobile
+  /// (user, 2026-12-15: "if i accidentally change the other student
+  /// payincharge no ... the parent record create 2 rows"). Ask first, naming
+  /// the family, so a mistyped number does not quietly re-link the student.
+  Future<bool> _confirmFamilyMove() async {
+    final a = _selected;
+    if (a == null || a.admstatus != 'ALLOCATED') return true;
+    final mob = _payMobileController.text.trim();
+    if (mob == (a.payinchargemob ?? '').trim()) return true;
+    // only allocated admissions have a parent record to join
+    final family = _siblingsOnNumber().where((s) => s.admstatus == 'ALLOCATED').toList();
+    if (family.isEmpty) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Join another family?'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('$mob is already the Pay In Charge mobile of:'),
+            SizedBox(height: 8.h),
+            for (final s in family.take(6))
+              Padding(
+                padding: EdgeInsets.only(left: 8.w, bottom: 3.h),
+                child: Text('•  ${s.stuname} (${s.admno}${(s.allocatedclass ?? s.stuclass ?? '').isEmpty ? '' : ', ${s.allocatedclass ?? s.stuclass}'})',
+                    style: AppUI.label),
+              ),
+            if (family.length > 6) Padding(padding: EdgeInsets.only(left: 8.w), child: Text('and ${family.length - 6} more')),
+            SizedBox(height: 10.h),
+            Text('Saving makes ${a.stuname} their brother / sister: one parent record and one parent-app login, '
+                'and this admission takes that family\'s parent details. '
+                'Choose Go Back if the number was typed by mistake.'),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Go Back')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Join and Save')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
   Future<void> _save() async {
     if (!_validate()) return;
+    if (!await _confirmFamilyMove()) return;
+    if (!mounted) return;
     final userName = context.read<AuthProvider>().userName; // capture before async gaps
     setState(() => _saving = true);
     try {

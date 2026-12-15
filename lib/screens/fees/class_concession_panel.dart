@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/supabase_service.dart';
+import '../../utils/amount_input.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/auth_provider.dart';
 import '../../utils/class_sort.dart';
@@ -48,11 +48,7 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
 
   static int? _id(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
   static double _num(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
-  static String _money(double v) {
-    final s = v.toStringAsFixed(2);
-    final dot = s.indexOf('.');
-    return '${formatIndianNumber(int.parse(s.substring(0, dot)))}${s.substring(dot)}';
-  }
+  static String _money(double v) => formatIndianMoney(v);
 
   int get _insId => context.read<AuthProvider>().insId ?? 1;
   bool get _hasRates => _rates.any((r) => r.value > 0);
@@ -533,7 +529,7 @@ class _ClassConcessionPanelState extends State<ClassConcessionPanel> {
                   controller: r.amt,
                   enabled: !_busy,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'))],
+                  inputFormatters: const [AmountInputFormatter()],
                   textAlign: TextAlign.right,
                   style: AppUI.fieldText(context, filled: true),
                   onChanged: (_) => setState(() {}),

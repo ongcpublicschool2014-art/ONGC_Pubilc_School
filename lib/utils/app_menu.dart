@@ -68,9 +68,13 @@ class AppNavItem {
   final String section;
 
   /// Display only: items of a section sharing a group sit under a small
-  /// collapsible heading in the sidebar (Reports > Collection > Daily
+  /// collapsible heading in the sidebar (Fees > Collection Reports > Daily
   /// Collection). The label stays the permission key; see [kNavGroupIcons].
   final String? group;
+
+  /// Display only: a small caption inside a [group] that splits its items into
+  /// kinds (Fees > Reports > COLLECTION > Daily Collection).
+  final String? subGroup;
 
   /// Default visibility, used only until an Admin configures Roles & Access.
   /// Once a role has explicit menu permissions, these flags are bypassed.
@@ -86,6 +90,7 @@ class AppNavItem {
     this.sideTitle,
     this.section = 'MAIN',
     this.group,
+    this.subGroup,
     this.adminOnly = false,
     this.accountantOnly = false,
     this.hideForAccountant = false,
@@ -117,7 +122,6 @@ const Map<String, List<String>> kSectionMeta = {
   'FEES': ['wallet-money', 'Fees'],
   'TRANSPORT': ['bus', 'Transport'],
   'TC': ['document-text', 'Transfer Certificate'],
-  'REPORTS': ['chart-1', 'Reports'],
   'BANKING': ['bank', 'Banking'],
   'SETUP': ['setting-2', 'Setup'],
   'GENERAL': ['notification', 'General'],
@@ -129,11 +133,14 @@ const Map<String, List<String>> kSectionMeta = {
 /// heading whose sections are all hidden (role, module control, college) is
 /// not shown. An empty title = no heading (Dashboard on top). A section not
 /// listed here goes last, in [kAppNavItems] order.
+/// Since 2026-12-12 Staff sits with the students ("Students & Staff") and
+/// Transport has a heading of its own (user: "staff and transport instead
+/// change student and staff").
 const List<(String, List<String>)> kMenuGroups = [
   ('', ['MAIN MENU']),
-  ('Students', ['ADMISSION', 'STUDENTS', 'ATTENDANCE', 'TC']),
-  ('Accounts', ['FEES', 'REPORTS', 'BANKING']),
-  ('Staff & Transport', ['STAFF', 'TRANSPORT']),
+  ('Students & Staff', ['ADMISSION', 'STUDENTS', 'ATTENDANCE', 'TC', 'STAFF']),
+  ('Accounts', ['FEES', 'BANKING']),
+  ('Transport', ['TRANSPORT']),
   ('Administration', ['SETUP', 'GENERAL']),
 ];
 
@@ -153,11 +160,8 @@ int menuSectionRank(String section) {
 
 /// Icon of each sidebar group ([AppNavItem.group]).
 const Map<String, String> kNavGroupIcons = {
-  'Collection': 'wallet-money',
-  'Student-wise': 'people',
-  'Pending & DCB': 'clock',
-  'Advance': 'empty-wallet',
-  'Admission & TC': 'document-text',
+  // Every module's reports (user, 2026-12-14: "group reports inside their menu").
+  'Reports': 'chart-1',
 };
 
 /// Every menu item in the app, in sidebar order.
@@ -177,6 +181,10 @@ const List<AppNavItem> kAppNavItems = [
   AppNavItem('tag', 'New Roll Number', title: 'New Register Number', section: 'ADMISSION', adminOnly: true),
   AppNavItem('note-1', 'EMIS / UMIS', section: 'ADMISSION', adminOnly: true),
   AppNavItem('ranking', 'Course Transfer', title: 'Student Transfer', section: 'ADMISSION', adminOnly: true),
+  // The admission report sits with Admission, in its Reports group (user,
+  // 2026-12-14: "move reports to their own modules", "group reports inside
+  // their menu").
+  AppNavItem('book-1', 'Admission Register', section: 'ADMISSION', group: 'Reports'),
 
   // STUDENTS
   AppNavItem('people', 'Students', title: 'Student Details', section: 'STUDENTS', adminOnly: true),
@@ -193,8 +201,9 @@ const List<AppNavItem> kAppNavItems = [
   // -- never rename them.
   AppNavItem('calendar-tick', 'Attendance Entry', section: 'ATTENDANCE', adminOnly: true),
   AppNavItem('calendar-remove', 'Leave & Out-pass', section: 'ATTENDANCE', adminOnly: true),
-  AppNavItem('chart-1', 'Attendance Report', section: 'ATTENDANCE', adminOnly: true),
   AppNavItem('setting-2', 'Attendance Setup', section: 'ATTENDANCE', adminOnly: true),
+  // Last, in its Reports group like every module's reports (user, 2026-12-14).
+  AppNavItem('chart-1', 'Attendance Report', section: 'ATTENDANCE', adminOnly: true, group: 'Reports'),
 
   // FEES — ordered to follow the money lifecycle:
   // raise demand → approve → concede → collect → refund → statement.
@@ -225,6 +234,35 @@ const List<AppNavItem> kAppNavItems = [
   AppNavItem('tick-square', 'Fee Demand Approval', section: 'FEES', adminOnly: true),
   // Last in Fees (user, 2026-11-14: "move feecollection import to last").
   AppNavItem('document-upload', 'Fee Collection Import', section: 'FEES', accountantOnly: true),
+
+  // Fee reports (user, 2026-12-14: "move reports to their own modules", then
+  // "group reports inside their menu") -- until then a REPORTS section of
+  // their own. Every module's reports sit in one 'Reports' group at the end of
+  // its menu; here the kinds are told apart by small captions ([subGroup],
+  // user 2026-11-23: "in reports under grouped by submenu"). Each report is its
+  // own menu (opens the Reports screen at that tab with the in-screen tab bar
+  // hidden); group and caption are display only -- each keeps its own label,
+  // the Roles & Access / Module Control key. NOTE: no 'Collection Summary'
+  // entry -- the Dashboard menu opens that screen (fee_collection_screen.dart).
+  AppNavItem('calendar-1', 'Daily Collection', section: 'FEES', group: 'Reports', subGroup: 'Collection'),
+  // School: the old product's report formats (receipt-wise, division
+  // summary, fee matrix, pending fee, advance reconciliation).
+  AppNavItem('receipt-item', 'Receiptwise Report', section: 'FEES', group: 'Reports', subGroup: 'Collection'),
+  AppNavItem('receipt-text', 'Receiptwise Abstract', section: 'FEES', group: 'Reports', subGroup: 'Collection'),
+  AppNavItem('calendar-2', 'Datewise Abstract', section: 'FEES', group: 'Reports', subGroup: 'Collection'),
+  AppNavItem('category-2', 'Division Summary', section: 'FEES', group: 'Reports', subGroup: 'Collection'),
+  AppNavItem('book-1', 'Student Ledger', section: 'FEES', group: 'Reports', subGroup: 'Student-wise'),
+  AppNavItem('chart-2', 'Consolidated Status', section: 'FEES', group: 'Reports', subGroup: 'Student-wise'),
+  // School: the old product's Consolidated Summary Statement (per student).
+  AppNavItem('document-text', 'Consolidated Summary', section: 'FEES', group: 'Reports', subGroup: 'Student-wise'),
+  AppNavItem('clock', 'Pending Payment', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('receipt-item', 'Pending Details', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('clock', 'Pending Fee Report', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('grid-1', 'Fee Matrix', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('grid-1', 'DCB Register', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('chart-21', 'DCB Statement', section: 'FEES', group: 'Reports', subGroup: 'Pending & DCB'),
+  AppNavItem('wallet-check', 'Advance Reconciliation Report', sideTitle: 'Advance Reconciliation', section: 'FEES', group: 'Reports', subGroup: 'Advance'),
+  AppNavItem('wallet-money', 'Advance Register', section: 'FEES', group: 'Reports', subGroup: 'Advance'),
 
   // TRANSPORT (school only). The server checks these same menu names:
   // see transport._entity in migrations/desktop/transport_02_phase1_api.sql.
@@ -260,7 +298,8 @@ const List<AppNavItem> kAppNavItems = [
 
   // Sidebar order (user, 2026-11-13, "daily work first"): Dashboard,
   // Admission, Student Details, Fees, Transfer Certificate, Reports,
-  // Banking, Setup, General. Since 2026-12-09 the sidebar shows sections in
+  // Banking, Setup, General (Reports went into their modules 2026-12-14).
+  // Since 2026-12-09 the sidebar shows sections in
   // [kMenuGroups] order, under their headings.
   // TC -- its own module, as the old product (PsTc.dll): issue the TC,
   // fill the certificate, approve it, print it on the school's own Word
@@ -270,39 +309,8 @@ const List<AppNavItem> kAppNavItems = [
   AppNavItem('tick-square', 'TC Approval', section: 'TC', adminOnly: true),
   AppNavItem('printer', 'TC Print', section: 'TC', adminOnly: true),
   AppNavItem('document-upload', 'TC Format', section: 'TC', adminOnly: true),
-
-  // REPORTS — each report is its own submenu (opens the Reports screen at that
-  // tab with the in-screen tab bar hidden). NOTE: no 'Collection Summary' entry
-  // — the Dashboard menu opens that screen (fee_collection_screen.dart).
-  // Grouped in the sidebar (user, 2026-11-23: "in reports under grouped by
-  // submenu"): [AppNavItem.group] is display only -- each report keeps its
-  // own label, the Roles & Access / Module Control key.
-  // Collection
-  AppNavItem('calendar-1', 'Daily Collection', section: 'REPORTS', group: 'Collection'),
-  // School: the old product's report formats (receipt-wise, division
-  // summary, fee matrix, pending fee, advance reconciliation).
-  AppNavItem('receipt-item', 'Receiptwise Report', section: 'REPORTS', group: 'Collection'),
-  AppNavItem('receipt-text', 'Receiptwise Abstract', section: 'REPORTS', group: 'Collection'),
-  AppNavItem('calendar-2', 'Datewise Abstract', section: 'REPORTS', group: 'Collection'),
-  AppNavItem('category-2', 'Division Summary', section: 'REPORTS', group: 'Collection'),
-  // Student-wise
-  AppNavItem('book-1', 'Student Ledger', section: 'REPORTS', group: 'Student-wise'),
-  AppNavItem('chart-2', 'Consolidated Status', section: 'REPORTS', group: 'Student-wise'),
-  // School: the old product's Consolidated Summary Statement (per student).
-  AppNavItem('document-text', 'Consolidated Summary', section: 'REPORTS', group: 'Student-wise'),
-  // Pending & DCB
-  AppNavItem('clock', 'Pending Payment', section: 'REPORTS', group: 'Pending & DCB'),
-  AppNavItem('receipt-item', 'Pending Details', section: 'REPORTS', group: 'Pending & DCB'),
-  AppNavItem('clock', 'Pending Fee Report', section: 'REPORTS', group: 'Pending & DCB'),
-  AppNavItem('grid-1', 'Fee Matrix', section: 'REPORTS', group: 'Pending & DCB'),
-  AppNavItem('grid-1', 'DCB Register', section: 'REPORTS', group: 'Pending & DCB'),
-  AppNavItem('chart-21', 'DCB Statement', section: 'REPORTS', group: 'Pending & DCB'),
-  // Advance
-  AppNavItem('wallet-check', 'Advance Reconciliation Report', sideTitle: 'Advance Reconciliation', section: 'REPORTS', group: 'Advance'),
-  AppNavItem('wallet-money', 'Advance Register', section: 'REPORTS', group: 'Advance'),
-  // Admission & TC
-  AppNavItem('book-1', 'Admission Register', section: 'REPORTS', group: 'Admission & TC'),
-  AppNavItem('document-text', 'TC Report', section: 'REPORTS', group: 'Admission & TC'),
+  // The TC report sits with TC, in its Reports group (user, 2026-12-14).
+  AppNavItem('document-text', 'TC Report', section: 'TC', group: 'Reports'),
 
   // BANKING — money that has left the counter.
   AppNavItem('receipt-2', 'Transactions', section: 'BANKING'),

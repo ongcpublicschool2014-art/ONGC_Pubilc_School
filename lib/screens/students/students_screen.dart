@@ -21,6 +21,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/class_sort.dart';
 import '../../utils/auth_provider.dart';
 import '../../services/supabase_service.dart';
+import '../../services/tc_service.dart';
 import '../../models/student_model.dart';
 import '../../utils/app_text.dart';
 import '../../utils/friendly_error.dart';
@@ -113,6 +114,25 @@ class _StudentsScreenState extends State<StudentsScreen> {
   bool _isFormEnabled = true;
   int? _selectedParId; // linked parent id of the selected student (for edits)
   List<StudentModel> _students = [];
+
+  /// Students whose TC is APPROVED but not printed yet: stu_id -> class. They
+  /// are still marked active (the leaving status comes at print), but they are
+  /// left out of this list and its counts, as on the Dashboard, the DCB
+  /// Statement and Class Strength (user, 2026-12-14: "when tc is approved count
+  /// should change everywhere"). Empty when the TC list cannot be read.
+  Map<int, String> _tcApproved = {};
+
+  List<StudentModel> _onRoll(List<StudentModel> l) =>
+      _tcApproved.isEmpty ? l : l.where((s) => !_tcApproved.containsKey(s.stuId)).toList();
+
+  static Future<Map<int, String>> _loadTcApproved() async {
+    try {
+      return TcService.approvedStillOnRolls(await TcService.list());
+    } catch (e) {
+      debugPrint('approved TC lookup unavailable: $e');
+      return const {};
+    }
+  }
   Map<String, int> _classCounts = {};
   // Master-table ordering: claname -> ordid, courname -> ordid.
   // Used by _buildClassList to honour the institution's preferred sort.
@@ -355,6 +375,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       SupabaseService.fromSchema('class').select('claname, ordid').eq('ins_id', insId).eq('activestatus', 1),
       SupabaseService.fromSchema('course').select('courname, ordid').eq('ins_id', insId).eq('activestatus', 1),
       loadMediums(insId),
+      _loadTcApproved(),
     ]);
     } catch (_) {
       if (mounted) setState(() => _classesLoaded = true);
@@ -366,7 +387,14 @@ class _StudentsScreenState extends State<StudentsScreen> {
     final concessions = results[1] as List<Map<String, dynamic>>;
     final rawClasses = (results[2] as List<String>).toSet().toList();
     final insInfo = results[3] as ({String? name, String? logo, String? address, String? mobile, String? email});
-    final classCounts = results[4] as Map<String, int>;
+    final tcApproved = results[10] as Map<int, String>;
+    // The per-class counts come from the database (every active student):
+    // take the approved TCs off them as well.
+    final classCounts = Map<String, int>.from(results[4] as Map<String, int>);
+    for (final cls in tcApproved.values) {
+      final k = classCounts.keys.firstWhere((c) => c.trim() == cls, orElse: () => '');
+      if (k.isNotEmpty && classCounts[k]! > 0) classCounts[k] = classCounts[k]! - 1;
+    }
     final admissionTypes = results[5] as List<Map<String, dynamic>>;
     final quotas = results[6] as List<Map<String, dynamic>>;
     final classMaster = results[7] as List<dynamic>;
@@ -415,6 +443,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       _classes = allClasses;
       _classesLoaded = true;
       _classCounts = classCounts;
+      _tcApproved = tcApproved;
       _classOrdMap = classOrdMap;
       _courseOrdMap = courseOrdMap;
       _insName = insInfo.name;
@@ -429,7 +458,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     // Stage 2: background - load all students for search/export
     final students = await SupabaseService.getStudents(insId);
     if (!mounted) return;
-    setState(() => _students = students);
+    setState(() => _students = _onRoll(students));
 
     // Auto-select initial student if provided
     if (widget.initialStudent != null) {
@@ -1068,7 +1097,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       setState(() => _isImportingPhotos = false);
       // Refresh the students list so new stuphoto URLs show in cards.
       final refreshed = await SupabaseService.getStudents(insId, forceRefresh: true);
-      if (mounted) setState(() => _students = refreshed);
+      if (mounted) setState(() => _students = _onRoll(refreshed));
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -1326,7 +1355,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
                     final classStudents = await SupabaseService.getStudentsByClass(insId, className);
                     if (mounted) {
                       setState(() {
-                        _cachedClassStudents[className] = classStudents;
+                        _cachedClassStudents[className] = _onRoll(classStudents);
                         _loadingClassStudents = false;
                       });
                     }
@@ -1909,7 +1938,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
                                 final classStudents = await SupabaseService.getStudentsByClass(insId, s.stuclass);
                                 if (mounted) {
                                   setState(() {
-                                    _cachedClassStudents[s.stuclass] = classStudents;
+                                    _cachedClassStudents[s.stuclass] = _onRoll(classStudents);
                                     _loadingClassStudents = false;
                                   });
                                 }

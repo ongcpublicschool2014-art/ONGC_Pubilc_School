@@ -1121,8 +1121,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
 
   /// An open section's items. Those sharing an [AppNavItem.group] sit under
-  /// a small collapsible heading (Reports > Collection > Daily Collection), at
-  /// the place of the group's first item; a group of one is just its item.
+  /// a small collapsible heading (Fees > Reports > Daily Collection), at the
+  /// place of the group's first item -- also a group of one, so every
+  /// module's reports read the same (user, 2026-12-14: "group reports inside
+  /// their menu"). Inside a group, a small caption starts each
+  /// [AppNavItem.subGroup] (COLLECTION, STUDENT-WISE ...).
   List<Widget> _sectionTiles(BuildContext context, String section, List<int> idxs) {
     final out = <Widget>[];
     final done = <String>{};
@@ -1134,10 +1137,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       if (!done.add(g)) continue;
       final members = [for (final j in idxs) if (_navItems[j].group == g) j];
-      if (members.length == 1) {
-        out.add(_buildNavTile(context, members.first, false, inSection: true));
-        continue;
-      }
       final key = '$section/$g';
       final holdsPage = members.contains(_selectedNavIndex);
       final open = holdsPage ? !_closedGroups.contains(key) : _openGroups.contains(key);
@@ -1146,7 +1145,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         out.add(Padding(
           padding: EdgeInsets.only(left: 14.w),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            for (final j in members) _buildNavTile(context, j, false, inSection: true),
+            for (final (n, j) in members.indexed) ...[
+              if (_navItems[j].subGroup case final cap?
+                  when n == 0 || _navItems[members[n - 1]].subGroup != cap)
+                _buildGroupCaption(key, cap, first: n == 0),
+              _buildNavTile(context, j, false, inSection: true),
+            ],
           ]),
         ));
       }
@@ -1241,14 +1245,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   /// Timeline rail for a sub-menu item — a continuous vertical line with a blue
   /// dot, so an expanded section's children read as a connected list (mockup).
-  Widget _navRail(bool selected) {
+  /// A caption inside an open group (Fees > Reports > COLLECTION): marigold
+  /// capitals with a bar before and a rule after, so it reads as a heading
+  /// and not as one more item (user, 2026-12-15: "reports sub heading are
+  /// not clear"). Not clickable.
+  Widget _buildGroupCaption(String groupKey, String text, {bool first = false}) => Padding(
+        key: ValueKey('nav-caption-$groupKey/$text'),
+        padding: EdgeInsets.only(left: 2.w),
+        child: IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _navRail(false, dot: false),
+            SizedBox(width: 6.w),
+            Expanded(child: AppUI.menuCaption(text, top: first ? 4 : 12)),
+          ]),
+        ),
+      );
+
+  Widget _navRail(bool selected, {bool dot = true}) {
     final w = 16.w;
     return SizedBox(
       width: w,
       child: Stack(children: [
         // dashed tree line linking the sub-items
         Positioned(top: 0, bottom: 0, left: w / 2 - 0.5, width: 1, child: const CustomPaint(painter: _DashedVLine(AppColors.menuTreeLine))),
-        Positioned.fill(child: Center(child: Container(
+        if (dot) Positioned.fill(child: Center(child: Container(
           width: selected ? 8.w : 5.w, height: selected ? 8.w : 5.w,
           decoration: BoxDecoration(
             shape: BoxShape.circle,

@@ -7,6 +7,7 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/supabase_service.dart';
+import '../../services/tc_service.dart';
 import '../../utils/app_text.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/auth_provider.dart';
@@ -15,6 +16,7 @@ import '../../utils/excel_theme.dart';
 import '../../utils/friendly_error.dart';
 import '../../utils/report_pdf_export.dart';
 import '../../utils/school_terms.dart';
+import '../../utils/tc_dates.dart';
 import '../../widgets/app_ui.dart';
 import '../../utils/save_path.dart';
 
@@ -22,7 +24,8 @@ import '../../utils/save_path.dart';
 ///
 ///   Opening Strength  students admitted before From who had not left before it
 ///   New Admission     students admitted between From and To
-///   TC Issued         students whose TC is dated between From and To
+///   TC Issued         students whose TC is dated between From and To, once
+///                     approved (as the DCB Statement counts: tc_dates.dart)
 ///   Total             Opening + New − TC: the strength at the end of the period
 ///
 /// One line per section, a Total line per standard, and a G.Total at the end
@@ -87,6 +90,11 @@ class _ClassStrengthScreenState extends State<ClassStrengthScreen> {
   late DateTime _from;
   late DateTime _to;
 
+  /// The year signed into: a TC entered under it but dated before its first
+  /// day counts from that day (tc_dates.dart).
+  late DateTime _yearStart;
+  String _yearLabel = '';
+
   @override
   void initState() {
     super.initState();
@@ -95,8 +103,9 @@ class _ClassStrengthScreenState extends State<ClassStrengthScreen> {
     final start = int.tryParse(label.length >= 4 ? label.substring(0, 4) : '');
     final now = DateTime.now();
     final y = start ?? (now.month >= 4 ? now.year : now.year - 1);
-    _from = DateTime(y, 4, 1);
+    _from = _yearStart = DateTime(y, 4, 1);
     _to = DateTime(y + 1, 3, 31);
+    _yearLabel = label.isNotEmpty ? label : '$y-${y + 1}';
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadMasters());
   }
 
@@ -171,30 +180,30 @@ class _ClassStrengthScreenState extends State<ClassStrengthScreen> {
     final insId = _insId;
     final students = await SupabaseService.fetchAll(() => SupabaseService
         .fromSchema('students')
-        .select('stuadmno, stuadmdate, cla_id, stuclass, courname, activestatus, preadmission')
+        .select('stu_id, stuadmno, stuadmdate, cla_id, stuclass, courname, activestatus, preadmission')
         .eq('ins_id', insId));
 
-    // TC date per reg no: the latest TC row decides (a re-activation appends a
-    // row with status 1 and no TC no., which cancels the earlier TC).
-    final tcDate = <String, DateTime?>{};
+    // TC date per reg no, counted as the DCB Statement does (tc_dates.dart):
+    // the latest row decides, numbered or not, and a TC entered under this
+    // year but dated before it counts from the year's first day.
+    var tcDate = <String, DateTime?>{};
     try {
       final tcRows = await SupabaseService.fetchAll(() => SupabaseService
           .fromSchema('tc_entry')
-          .select('stuadmno, tcno, tcdate, tc_id, status')
+          .select('stuadmno, tcno, tcdate, tc_id, status, yrlabel')
           .eq('ins_id', insId)
           .eq('activestatus', 1));
-      final latest = <String, Map<String, dynamic>>{};
-      for (final t in tcRows) {
-        final k = _s(t['stuadmno']).toUpperCase();
-        if (k.isEmpty) continue;
-        final prev = latest[k];
-        if (prev == null || _n(t['tc_id']) > _n(prev['tc_id'])) latest[k] = t;
-      }
-      latest.forEach((k, t) {
-        if (_s(t['tcno']).isNotEmpty && _n(t['status']) != 1) tcDate[k] = _date(t['tcdate']);
-      });
+      tcDate = tcCountDates(tcRows, yearStart: _yearStart, yearLabel: _yearLabel);
     } catch (_) {
       // No tc_entry on this schema: nobody has a TC, which is the honest count.
+    }
+    // A TC counts once approved, or once the student has left (tc_dates.dart).
+    // The TC list unreadable: only students who have left count.
+    var approved = <String>{};
+    try {
+      approved = approvedTcAdmnos(await TcService.list());
+    } catch (e) {
+      debugPrint('approved TC lookup unavailable: $e');
     }
 
     // Masters: course and class order (ordid), class -> its standard.
@@ -212,10 +221,11 @@ class _ClassStrengthScreenState extends State<ClassStrengthScreen> {
       if (_n(st['preadmission']) == 1) continue; // next year's intake
       final adm = _date(st['stuadmdate']);
       final key = _s(st['stuadmno']).toUpperCase();
-      final hasTc = tcDate.containsKey(key);
+      final onRolls = _n(st['activestatus']) == 1;
+      final hasTc = tcDate.containsKey(key) && tcCounts(onRolls: onRolls, approved: approved.contains(key));
       final tc = tcDate[key];
       // Not on the rolls and no TC: removed, not a strength figure.
-      if (!hasTc && _n(st['activestatus']) != 1) continue;
+      if (!hasTc && !onRolls) continue;
       if (adm != null && adm.isAfter(to)) continue; // joined after the period
       if (hasTc && tc != null && tc.isBefore(from)) continue; // left before it
 
@@ -444,27 +454,10 @@ class _ClassStrengthScreenState extends State<ClassStrengthScreen> {
             ]),
           ),
           SizedBox(height: AppUI.gap),
-          Container(
-            width: double.infinity,
-            padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
-            decoration: BoxDecoration(
-              color: AppColors.infoBg,
-              borderRadius: BorderRadius.circular(AppUI.controlRadius),
-              border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
-            ),
-            child: Row(children: [
-              Icon(Icons.info_outline, size: 15.sp, color: AppColors.info),
-              SizedBox(width: 8.w),
-              Expanded(
-                child: Text(
+          AppUI.infoNote(
                   schoolTerm('Opening = admitted before From. New Admission = admitted between From and To. '
                       'TC Issued = TC dated between From and To. Total = Opening + New Admission − TC Issued. '
-                      'Students are counted in the section they are in now.'),
-                  style: AppUI.muted.copyWith(color: AppColors.textSecondary, height: 1.35),
-                ),
-              ),
-            ]),
-          ),
+                      'Students are counted in the section they are in now.')),
           SizedBox(height: 12.h),
           Expanded(child: _table()),
         ],

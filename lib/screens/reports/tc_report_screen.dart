@@ -507,26 +507,9 @@ class _TcReportScreenState extends State<TcReportScreen> {
             ]),
           ),
           SizedBox(height: AppUI.gap),
-          Container(
-            width: double.infinity,
-            padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
-            decoration: BoxDecoration(
-              color: AppColors.infoBg,
-              borderRadius: BorderRadius.circular(AppUI.controlRadius),
-              border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
-            ),
-            child: Row(children: [
-              Icon(Icons.info_outline, size: 15.sp, color: AppColors.info),
-              SizedBox(width: 8.w),
-              Expanded(
-                child: Text(
+          AppUI.infoNote(
                   schoolTerm('Every transfer certificate issued in the current academic year, '
-                  'with the class and date of admission as they stood when the certificate was issued.'),
-                  style: AppUI.muted.copyWith(color: AppColors.textSecondary, height: 1.35),
-                ),
-              ),
-            ]),
-          ),
+                  'with the class and date of admission as they stood when the certificate was issued.')),
           SizedBox(height: 12.h),
           Expanded(child: _table()),
         ],

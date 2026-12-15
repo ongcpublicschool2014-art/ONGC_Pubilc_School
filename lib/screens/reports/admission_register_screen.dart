@@ -8,6 +8,7 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/supabase_service.dart';
+import '../../services/tc_service.dart';
 import '../../utils/app_text.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/auth_provider.dart';
@@ -15,6 +16,7 @@ import '../../utils/class_sort.dart';
 import '../../utils/friendly_error.dart';
 import '../../utils/report_pdf_export.dart';
 import '../../utils/school_terms.dart';
+import '../../utils/tc_dates.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/pill_tab.dart';
 import 'admission_abstract_screen.dart';
@@ -69,9 +71,6 @@ String _d(Object? v) {
 
 /// ordid as an int; blanks sort last.
 int _ord(Object? v) => v is num ? v.toInt() : (int.tryParse(_s(v)) ?? 9999);
-
-/// A numeric column as an int; blank is 0.
-int _num(Object? v) => v is num ? v.toInt() : (int.tryParse(_s(v)) ?? 0);
 
 Map<String, dynamic> _tcOf(Map<String, dynamic> r) =>
     (r['_tc'] as Map<String, dynamic>?) ?? const {};
@@ -611,26 +610,29 @@ class _AdmissionRegisterScreenState extends State<AdmissionRegisterScreen>
             .select('stuadmno, tcno, tcdate, remarks, tc_id, status')
             .eq('ins_id', insId)
             .eq('activestatus', 1));
-        // The latest row per reg no decides. A re-activation appends a row
-        // with status 1 and no tcno, which cancels the earlier TC.
-        final latest = <String, Map<String, dynamic>>{};
-        for (final t in tcRows) {
-          final k = _s(t['stuadmno']);
-          if (k.isEmpty) continue;
-          final prev = latest[k];
-          if (prev == null || _num(t['tc_id']) > _num(prev['tc_id'])) latest[k] = t;
-        }
-        latest.forEach((k, t) {
-          if (_s(t['tcno']).isNotEmpty && _num(t['status']) != 1) tcByAdmno[k] = t;
-        });
+        // The latest row per reg no decides; a re-activation appends a row
+        // with status 1, which cancels the TC (tc_dates.dart).
+        latestTcRows(tcRows).forEach((k, t) => tcByAdmno[k] = t);
       } catch (_) {
         // tc_entry missing on this schema: the TC columns print blank and the
         // TC filter has nothing to exclude, which is the honest result.
       }
+      // A TC counts once approved, or once the student has left -- as the
+      // DCB Statement, Class Strength and Student Details count. The TC list
+      // unreadable: only students who have left count.
+      var approved = <String>{};
+      if (tcByAdmno.isNotEmpty) {
+        try {
+          approved = approvedTcAdmnos(await TcService.list());
+        } catch (_) {}
+      }
 
       final out = <Map<String, dynamic>>[];
       for (final r in rows) {
-        final tc = tcByAdmno[_s(r['admno'])];
+        final k = _s(r['admno']).toUpperCase();
+        final onRolls = _mode == 'ACTIVE' || _s(r['activestatus']) == '1';
+        final t = tcByAdmno[k];
+        final tc = t != null && tcCounts(onRolls: onRolls, approved: approved.contains(k)) ? t : null;
         if (!_withTc && tc != null) continue; // "Without Tc Students"
         out.add({...r, if (tc != null) '_tc': tc});
       }

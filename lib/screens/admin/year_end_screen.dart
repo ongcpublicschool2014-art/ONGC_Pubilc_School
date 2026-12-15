@@ -38,11 +38,7 @@ class _YearEndScreenState extends State<YearEndScreen> {
 
   static int? _id(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
   static double _num(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
-  static String _money(double v) {
-    final s = v.toStringAsFixed(2);
-    final dot = s.indexOf('.');
-    return '${formatIndianNumber(int.parse(s.substring(0, dot)))}${s.substring(dot)}';
-  }
+  static String _money(double v) => formatIndianMoney(v);
 
   static String _dmy(dynamic v) {
     final x = DateTime.tryParse('${v ?? ''}');

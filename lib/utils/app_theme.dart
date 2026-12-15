@@ -100,6 +100,8 @@ class AppColors {
   static const Color menuSubActiveBg = primary; // selected sub-item: solid teal too
   static const Color menuSubActive = onPrimary;
   static const Color menuTreeLine = primaryLine;
+  static const Color menuCaption = goldDark; // sub-heading inside an open group (Reports > COLLECTION)
+  static const Color menuCaptionLine = goldLine; // its bar and trailing rule
   static const Color menuBrandFit = primaryDark; // "FIT"
   static const Color menuBrandSchool = goldDark; // "School" (as on the sign-in screen)
   // "Menu attraction" (user, 2026-11-26): same light menu, livelier.
@@ -120,7 +122,6 @@ class AppColors {
     'FEES': goldDark,
     'TRANSPORT': teal,
     'TC': error,
-    'REPORTS': info,
     'BANKING': primary,
     'SETUP': ink2,
     'GENERAL': error,

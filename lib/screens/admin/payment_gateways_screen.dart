@@ -15,6 +15,7 @@ import '../../utils/payment_gateways.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/online_route_chip.dart';
+import '../../utils/dispose_later.dart';
 
 /// Setup > Payment Gateways: the school's own online payment account (Paytm,
 /// Razorpay, PhonePe, Cashfree or Easebuzz) with the credentials it enters
@@ -253,7 +254,7 @@ class _PaymentGatewaysScreenState extends State<PaymentGatewaysScreen> {
         ],
       ),
     );
-    ctl.dispose();
+    disposeAfterPopup(ctl);
     if (note == null || note.isEmpty) return;
     try {
       await OnlinePaymentService.markHandled('${o['order_id']}', note);
@@ -646,7 +647,7 @@ class _PaymentGatewaysScreenState extends State<PaymentGatewaysScreen> {
         ),
       ),
     );
-    typed.dispose();
+    disposeAfterPopup(typed);
     if (ok != true) return;
     try {
       await PaymentGatewayService.delete(id);

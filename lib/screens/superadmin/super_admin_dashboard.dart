@@ -1846,6 +1846,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
     final gap = AppUI.gap;
     final tiles = <Widget>[
       AppUI.kpi(
+        large: true,
         icon: 'calendar-1',
         label: 'Collected in ${months[now.month - 1]}',
         value: _inr(thisMonth),
@@ -1860,6 +1861,7 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
           borderRadius: BorderRadius.circular(AppUI.cardRadius),
           onTap: approval > 0 ? () => _showAggregateDrilldown(context, 'approval') : null,
           child: AppUI.kpi(
+            large: true,
             icon: 'money-remove',
             label: 'Awaiting approval',
             value: _inr(approval),
@@ -1868,8 +1870,8 @@ class _SuperAdminDashboardState extends State<SuperAdminDashboard> {
           ),
         ),
       ),
-      AppUI.kpi(icon: 'discount-shape', label: 'Concession', value: _inr(concession), sub: 'Given this year', tint: AppColors.info),
-      AppUI.kpi(icon: 'receipt-edit', label: 'Fine collected', value: _inr(fine), sub: 'This year', tint: AppColors.error),
+      AppUI.kpi(large: true, icon: 'discount-shape', label: 'Concession', value: _inr(concession), sub: 'Given this year', tint: AppColors.info),
+      AppUI.kpi(large: true, icon: 'receipt-edit', label: 'Fine collected', value: _inr(fine), sub: 'This year', tint: AppColors.error),
     ];
     Widget pair(Widget a, Widget b) => IntrinsicHeight(
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [Expanded(child: a), SizedBox(width: gap), Expanded(child: b)]),

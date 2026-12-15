@@ -1701,7 +1701,9 @@ DECLARE c record; r public.tr_settings; v_set text; k text;
                           -- riders who are not on the trip's list (transport_36), the office's approval of them (37)
                           'allow_other_vehicle_riders','allow_non_enrolled_riders','extra_rider_needs_approval',
                           -- parents told in their app from the marks (transport_39)
-                          'manual_mode_notifications'];
+                          'manual_mode_notifications',
+                          -- parents told when the bus starts and when it is near their stop (transport_42)
+                          'notify_trip_started','notify_bus_near'];
 BEGIN
   SELECT * INTO c FROM transport_core._ctx(p_token, ARRAY['Transport Setup']);
   r := jsonb_populate_record(NULL::public.tr_settings, p_row);

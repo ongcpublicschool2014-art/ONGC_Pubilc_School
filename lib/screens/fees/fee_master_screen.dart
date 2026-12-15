@@ -2906,9 +2906,10 @@ class _FeeLine {
   /// unticked → saved on the classfeedemand template only.
   bool applyAll = false;
   bool isCustom = false; // user-added via "Add Row" — fee type is a dropdown
-  /// School, Edit: loaded from a saved line, so its fee type is locked --
-  /// change the amount or who it applies to, or delete the row (user,
-  /// 2026-11-16 "on edit already selected feetypes cannot change").
+  /// School, Edit: loaded from a saved line, so its fee type, New / Old and
+  /// Boy / Girl are locked -- change the amount, or delete the row (user,
+  /// 2026-11-16 "on edit already selected feetypes cannot change";
+  /// 2026-12-14 "new/old b/g cannot edit").
   bool saved = false;
 
   /// School "Applicable To" (classfeedemand.cfnob / cfbgb / cfdhb):
@@ -4049,8 +4050,27 @@ class _ClassFeeDemandPanelState extends State<_ClassFeeDemandPanel> with Automat
   }
 
   /// Compact Both / X / Y picker for a school fee line's Applicable To.
-  Widget _flagDrop(int value, Map<int, String> labels, ValueChanged<int> onChanged) {
+  /// [locked]: a saved line -- shown, not changed (see _FeeLine.saved).
+  Widget _flagDrop(int value, Map<int, String> labels, ValueChanged<int> onChanged, {bool locked = false}) {
     final set = value != 3;
+    if (locked) {
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: 6.w),
+        child: Tooltip(
+          message: 'Saved - who this fee is for cannot be changed. Delete the row and add it again to change it.',
+          child: InputDecorator(
+            decoration: _dec('', filled: set).copyWith(
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 9.h),
+              suffixIcon: Icon(Icons.lock_outline, size: 15.sp, color: AppColors.textSecondary),
+              suffixIconConstraints: BoxConstraints(minWidth: 26.w, minHeight: 0),
+            ),
+            child: Text(labels[value] ?? labels[3] ?? '',
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: AppUI.fieldText(context, filled: set)),
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 6.w),
       child: AppDropdownField<int>(
@@ -4623,14 +4643,17 @@ class _ClassFeeDemandPanelState extends State<_ClassFeeDemandPanel> with Automat
                                       onChanged: (_) => setState(() {}))),
                               if (isSchool) ...[
                                 // Changing who a row is for may not make it repeat another row.
+                                // A saved line's New / Old and Boy / Girl are locked like its
+                                // fee type (user, 2026-12-14: "once section feedemand saved in
+                                // edit option new/old b/g cannot edit").
                                 SizedBox(width: 120.w, child: _flagDrop(l.nob, _kNobLabels, (v) {
                                   if (_dupFee(l, l.feeType, nob: v)) return _dupSnack(l.feeType!);
                                   setState(() => l.nob = v);
-                                })),
+                                }, locked: l.saved)),
                                 SizedBox(width: 120.w, child: _flagDrop(l.bgb, _kBgbLabels, (v) {
                                   if (_dupFee(l, l.feeType, bgb: v)) return _dupSnack(l.feeType!);
                                   setState(() => l.bgb = v);
-                                })),
+                                }, locked: l.saved)),
                               ] else
                               SizedBox(
                                   width: 70.w,

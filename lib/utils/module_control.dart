@@ -29,7 +29,10 @@ const Map<String, (String, String, String)> kModuleOfSection = {
   'FEES': ('FEE', 'Fees', 'C'),
   'TRANSPORT': ('TRN', 'Transport', 'C'),
   'BANKING': ('BANK', 'Banking', 'C'),
-  'REPORTS': ('RPT', 'Reports', 'A'),
+  // No 'REPORTS' (RPT) since 2026-12-14: each report sits in its own module's
+  // section (fee reports in Fees, Admission Register in Admission, TC Report
+  // in TC) and follows that module's switch. The next save links their
+  // activitytype rows to those modules (vendor_save_modules updates mod_id).
   'SETUP': ('SETUP', 'Setup', 'A'),
   'GENERAL': ('GEN', 'General', 'A'),
 };

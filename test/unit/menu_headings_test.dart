@@ -21,16 +21,16 @@ void main() {
     }
   });
 
-  test('sidebar order: Dashboard, Students, Accounts, Staff & Transport, Administration', () {
+  test('sidebar order: Dashboard, Students & Staff, Accounts, Transport, Administration', () {
     final ordered = sections.toList()..sort((a, b) => menuSectionRank(a).compareTo(menuSectionRank(b)));
     expect(ordered, [
       'MAIN MENU',
-      'ADMISSION', 'STUDENTS', 'ATTENDANCE', 'TC',
-      'FEES', 'REPORTS', 'BANKING',
-      'STAFF', 'TRANSPORT',
+      'ADMISSION', 'STUDENTS', 'ATTENDANCE', 'TC', 'STAFF',
+      'FEES', 'BANKING',
+      'TRANSPORT',
       'SETUP', 'GENERAL',
     ]);
-    expect(kMenuGroups.map((g) => g.$1).toList(), ['', 'Students', 'Accounts', 'Staff & Transport', 'Administration']);
+    expect(kMenuGroups.map((g) => g.$1).toList(), ['', 'Students & Staff', 'Accounts', 'Transport', 'Administration']);
   });
 
   test('an unknown section goes last', () {

@@ -36,6 +36,12 @@ void main() {
       expect(result, contains('already been collected'));
     });
 
+    test('Numeric overflow 22003 → amount too large', () {
+      final result = friendlyError(
+          'PostgrestException(message: numeric field overflow, code: 22003, details: A field with precision 12, scale 2 must round to an absolute value less than 10^10.)');
+      expect(result, contains('amount is too large'));
+    });
+
     test('Bucket not found → storage missing', () {
       final result = friendlyError('Bucket not found');
       expect(result, contains('Storage bucket'));

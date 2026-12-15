@@ -510,28 +510,11 @@ class _AdmissionAbstractScreenState extends State<AdmissionAbstractScreen> {
             ]),
           ),
           SizedBox(height: AppUI.gap),
-          Container(
-            width: double.infinity,
-            padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
-            decoration: BoxDecoration(
-              color: AppColors.infoBg,
-              borderRadius: BorderRadius.circular(AppUI.controlRadius),
-              border: Border.all(color: AppColors.info.withValues(alpha: 0.25)),
-            ),
-            child: Row(children: [
-              Icon(Icons.info_outline, size: 15.sp, color: AppColors.info),
-              SizedBox(width: 8.w),
-              Expanded(
-                child: Text(
+          AppUI.infoNote(
                   schoolTerm('${_mode == 'NEW' ? 'Counts every admission dated between From and To' : 'Counts everyone on the rolls this year, whenever they were admitted'}'
                   '${_yearLabel.isEmpty ? '' : ', academic year $_yearLabel'}. '
                   'Courses follow the master’s own order, and a course found only on an '
-                  'admission record is still counted.'),
-                  style: AppUI.muted.copyWith(color: AppColors.textSecondary, height: 1.35),
-                ),
-              ),
-            ]),
-          ),
+                  'admission record is still counted.')),
           SizedBox(height: 12.h),
           Expanded(child: _table()),
         ],

@@ -11,6 +11,7 @@ import '../screens/admin/master_import_screen.dart';
 import 'app_icon.dart';
 import 'app_ui.dart';
 import 'card_title_block.dart';
+import '../utils/dispose_later.dart';
 
 /// Reusable add/list/delete panel for a simple smallint-PK lookup master
 /// (id + name). A left "Add" form and a right table with a per-row delete,
@@ -294,7 +295,7 @@ class _MasterCrudPanelState extends State<MasterCrudPanel> with AutomaticKeepAli
       ),
     );
     final raw = ctrl.text;
-    ctrl.dispose();
+    disposeAfterPopup(ctrl);
     if (go != true) return;
 
     // Split on newlines/commas, trim, drop blanks, dedupe (case-insensitive).

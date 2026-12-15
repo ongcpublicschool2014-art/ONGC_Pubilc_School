@@ -63,10 +63,11 @@ function Fail([string]$t) {
 # Functions the apps call with the app's key, and those called with no
 # Supabase token (payment gateway callbacks, browser back from paying, the
 # payment sweep, GPS trackers, the crew app's OTP and photo upload -- they
-# check their own crew token) -- the second group goes on with --no-verify-jwt.
+# check their own crew token -- and parent-push, which sends only the parents'
+# bus alerts already queued) -- the second group goes on with --no-verify-jwt.
 $withKey = @('request-activation-code', 'request-device-code', 'send-password-reset-otp', 'parent-otp',
              'pay-create', 'pay-status', 'pg-test', 'create-paytm-order', 'get-paytm-payment')
-$noToken = @('pay-webhook', 'pay-return', 'pay-sweep', 'paytm-webhook', 'gps-ingest', 'crew-otp', 'crew-upload')
+$noToken = @('pay-webhook', 'pay-return', 'pay-sweep', 'paytm-webhook', 'gps-ingest', 'crew-otp', 'crew-upload', 'parent-push')
 
 Say ''
 Say '  FIT School -- server setup for a new Supabase project' 'Cyan'
@@ -135,6 +136,19 @@ if (Test-Path $envFile) {
     foreach ($l in Get-Content $envFile) {
         if ($l -match '^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(\S.*?)\s*$' -and $Matches[1] -ne 'DEVICE_CODE_ENC_KEY') { $keys[$Matches[1]] = $Matches[2] }
     }
+}
+
+# Phone notifications for parents (parent-push): the Firebase project's key file,
+# saved as scripts\fcm_service_account.json (never in git), sent as one base64 line.
+$fcmFile = Join-Path $root 'scripts\fcm_service_account.json'
+if (Test-Path $fcmFile) {
+    $raw = Get-Content $fcmFile -Raw
+    $ok = $false
+    try { $j = $raw | ConvertFrom-Json; $ok = [bool]($j.project_id -and $j.client_email -and "$($j.private_key)" -match 'PRIVATE KEY') } catch { }
+    if ($ok) { $keys['FCM_SERVICE_ACCOUNT'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw)) }
+    else { Say '  scripts\fcm_service_account.json is not a Firebase key file: parents get the bus alerts only in the app''s list.' 'Yellow' }
+} elseif (-not $keys.Contains('FCM_SERVICE_ACCOUNT')) {
+    Say '  No Firebase key (scripts\fcm_service_account.json): parents get the bus alerts only in the app''s list, not on the phone.' 'Yellow'
 }
 
 # Forgot Password by SMS: ask once, keep in scripts\secrets.env for the next school.

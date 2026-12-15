@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/supabase_service.dart';
 import '../../utils/app_text.dart';
+import '../../utils/amount_input.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/auth_provider.dart';
 import '../../utils/class_sort.dart';
@@ -13,8 +13,10 @@ import '../../utils/friendly_error.dart';
 import '../../utils/school_terms.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
+import '../../widgets/pill_tab.dart';
 import '../../widgets/student_avatar.dart';
 import '../../widgets/app_dropdown_field.dart';
+import '../../utils/dispose_later.dart';
 
 /// Advance Adjustment on a SCHOOL ("Advance Reconcile"): the advance fees a
 /// student paid LAST year (Advance Fee Collection) are settled against THIS
@@ -23,9 +25,10 @@ import '../../widgets/app_dropdown_field.dart';
 /// Pick a section -> last year's open advance receipts of its students ->
 /// the receipt's lines (term, fee type, advance, reconciled so far) beside the
 /// student's open demands this year. Auto Reconcile matches the same term +
-/// fee type first; Reconcile pays the demands with an 'Advance Adjustment'
-/// receipt (reconcile_previous_advance) and draws the old advance down.
-/// Reverse (under Reconciled) undoes it.
+/// fee type first; Reconcile marks the demands paid -- no receipt, as the old
+/// product's Advfeerecon (reconcile_previous_advance) -- and draws the carried
+/// advance down. Reverse (View Reconciled) undoes it; the list's Reconciled tab
+/// keeps a receipt with nothing left reachable for that (2026-12-14).
 class AdvanceReconcileScreen extends StatefulWidget {
   const AdvanceReconcileScreen({super.key});
 
@@ -46,6 +49,11 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
   List<Map<String, dynamic>> _courseList = [];
   int? _fCour, _fCla;
   final _searchCtrl = TextEditingController();
+  /// The receipt list's tab: Open (something left to reconcile) or Reconciled
+  /// (something already reconciled -- open one, View Reconciled, Reverse).
+  /// Before 2026-12-14 a receipt with nothing left dropped out of the list and
+  /// its reconcile could not be reversed from here.
+  bool _showReconciled = false;
 
   // last year's receipts
   String _curYear = '', _prevYear = '';
@@ -65,11 +73,7 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
   static int? _id(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
   static double _num(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
   /// 4,000.00 / 1,00,000.00 -- Indian grouping, always two decimals.
-  static String _money(double v) {
-    final s = v.toStringAsFixed(2);
-    final dot = s.indexOf('.');
-    return '${formatIndianNumber(int.parse(s.substring(0, dot)))}${s.substring(dot)}';
-  }
+  static String _money(double v) => formatIndianMoney(v);
   int get _insId => context.read<AuthProvider>().insId ?? 1;
 
   @override
@@ -103,7 +107,8 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
       final r = await Future.wait<dynamic>([
         SupabaseService.fromSchema('class').select('cla_id, claname, cour_id').eq('ins_id', _insId).eq('activestatus', 1),
         SupabaseService.fromSchema('course').select('cour_id, courname, ordid').eq('ins_id', _insId).eq('activestatus', 1),
-        SupabaseService.client.rpc('advance_reconcile_receipts', params: {'p_token': SupabaseService.sessionToken}),
+        // p_all: reconciled receipts too (setup part 103); the tabs split them
+        SupabaseService.client.rpc('advance_reconcile_receipts', params: {'p_token': SupabaseService.sessionToken, 'p_all': true}),
       ]);
       if (!mounted) return;
       final res = Map<String, dynamic>.from(r[2] as Map);
@@ -441,7 +446,7 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
       ),
     );
     final why = reason.text.trim();
-    reason.dispose();
+    disposeAfterPopup(reason);
     if (ok != true) return false;
     try {
       await SupabaseService.client.rpc('reverse_previous_advance',
@@ -558,10 +563,14 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
         ]),
       );
 
+  static bool _isOpen(Map<String, dynamic> r) => _num(r['balance']) > 0.004;
+  static bool _isReconciled(Map<String, dynamic> r) => _num(r['adjusted']) > 0.004;
+
   List<Map<String, dynamic>> get _visibleReceipts {
     final q = _searchCtrl.text.trim().toLowerCase();
     final secs = _fCour == null ? null : {for (final c in _classes) if (_id(c['cour_id']) == _fCour) _id(c['cla_id'])};
     return _receipts.where((r) {
+      if (!(_showReconciled ? _isReconciled(r) : _isOpen(r))) return false;
       final cla = _id(r['cla_id']);
       if (_fCla != null && cla != _fCla) return false;
       if (secs != null && !secs.contains(cla)) return false;
@@ -743,6 +752,26 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
             trailing: [AppUI.chip('${rows.length}', AppStatus.info)],
           ),
         ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(16.w, 0, 16.w, 12.h),
+          child: Row(children: [
+            PillTab(
+              key: const ValueKey('advrec-tab-open'),
+              icon: 'wallet-money',
+              label: 'Open (${_receipts.where(_isOpen).length})',
+              selected: !_showReconciled,
+              onTap: () => setState(() => _showReconciled = false),
+            ),
+            SizedBox(width: PillTab.gap(context)),
+            PillTab(
+              key: const ValueKey('advrec-tab-reconciled'),
+              icon: 'wallet-check',
+              label: 'Reconciled (${_receipts.where(_isReconciled).length})',
+              selected: _showReconciled,
+              onTap: () => setState(() => _showReconciled = true),
+            ),
+          ]),
+        ),
         Container(
           color: AppColors.tableHeadBg,
           // Right edge matches the rows, which leave room for the scrollbar.
@@ -754,7 +783,7 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
             SizedBox(width: _colGap),
             head('Student Name', 5),
             SizedBox(width: _colGap),
-            head('Balance', 4, align: TextAlign.right),
+            head(_showReconciled ? 'Reconciled' : 'Balance', 4, align: TextAlign.right),
           ]),
         ),
         Expanded(
@@ -762,12 +791,16 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
               ? SingleChildScrollView(
                   child: AppUI.empty(
                     icon: 'receipt-item',
-                    title: 'No advance receipts',
+                    title: _showReconciled ? 'No reconciled receipts' : 'No advance receipts',
                     why: _carried == 0
                         ? 'No $_prevYear advances carried into $_curYear yet -- press Carry Forward (Year End Process).'
-                        : _receipts.isEmpty
-                            ? 'No $_prevYear advance left to reconcile.'
-                            : schoolTerm('No advance receipt for this class.'),
+                        : _showReconciled
+                            ? (_receipts.any(_isReconciled)
+                                ? schoolTerm('No reconciled receipt for this class.')
+                                : 'Nothing has been reconciled from a $_prevYear advance yet.')
+                            : !_receipts.any(_isOpen)
+                                ? 'No $_prevYear advance left to reconcile. To undo one, open it under Reconciled and use View Reconciled.'
+                                : schoolTerm('No advance receipt for this class.'),
                   ),
                 )
               : ListView.builder(
@@ -816,8 +849,11 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerRight,
-                              child: Text('₹${_money(_num(r['balance']))}',
-                                  maxLines: 1, softWrap: false, textAlign: TextAlign.right, style: AppUI.money.copyWith(color: _orange)),
+                              child: Text('₹${_money(_num(_showReconciled ? r['adjusted'] : r['balance']))}',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  textAlign: TextAlign.right,
+                                  style: AppUI.money.copyWith(color: _showReconciled ? AppColors.primary : _orange)),
                             ),
                           ),
                         ]),
@@ -829,12 +865,16 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
         Container(
           padding: EdgeInsets.all(12.w),
           decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.divider))),
-          child: ElevatedButton.icon(
-            onPressed: _busy || rows.isEmpty ? null : () => _bulkReconcile(rows),
-            icon: const Icon(Icons.playlist_add_check_rounded, size: 20),
-            label: Text('Reconcile ${_scopeName()} (${rows.length})', overflow: TextOverflow.ellipsis),
-            style: _solidBtn(),
-          ),
+          // Reconciled tab: nothing to bulk-reconcile, say how to undo instead.
+          child: _showReconciled
+              ? Text('Open a receipt, then View Reconciled to reverse its reconcile.',
+                  textAlign: TextAlign.center, style: AppUI.muted)
+              : ElevatedButton.icon(
+                  onPressed: _busy || rows.isEmpty ? null : () => _bulkReconcile(rows),
+                  icon: const Icon(Icons.playlist_add_check_rounded, size: 20),
+                  label: Text('Reconcile ${_scopeName()} (${rows.length})', overflow: TextOverflow.ellipsis),
+                  style: _solidBtn(),
+                ),
         ),
       ]),
     );
@@ -1191,7 +1231,7 @@ class _AdvanceReconcileScreenState extends State<AdvanceReconcileScreen> {
         enabled: !_busy,
         onChanged: (_) => setState(() {}),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))],
+        inputFormatters: const [AmountInputFormatter()],
         textAlign: TextAlign.right,
         style: AppUI.fieldText(context, filled: filled).copyWith(color: over ? AppColors.error : null),
         decoration: over ? dec.copyWith(border: errB(1), enabledBorder: errB(1), focusedBorder: errB(2)) : dec,

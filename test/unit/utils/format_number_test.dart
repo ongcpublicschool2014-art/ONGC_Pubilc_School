@@ -61,4 +61,28 @@ void main() {
       expect(formatCurrency(1234567), '₹12,34,567');
     });
   });
+
+  group('formatIndianMoney', () {
+    test('always two decimals, Indian grouping', () {
+      expect(formatIndianMoney(0), '0.00');
+      expect(formatIndianMoney(4000), '4,000.00');
+      expect(formatIndianMoney(100000), '1,00,000.00');
+      expect(formatIndianMoney(2672442), '26,72,442.00');
+      expect(formatIndianMoney(1234.5), '1,234.50');
+      expect(formatIndianMoney(99999999.99), '9,99,99,999.99');
+    });
+
+    test('negatives keep the sign, a rounded-away one does not', () {
+      expect(formatIndianMoney(-12.5), '-12.50');
+      expect(formatIndianMoney(-0.5), '-0.50');
+      expect(formatIndianMoney(-100000), '-1,00,000.00');
+      expect(formatIndianMoney(-0.001), '0.00');
+    });
+
+    test('an amount too big for an int still shows (Advance Reconcile went red)', () {
+      // the screen added up a mistyped 55555555555555555555
+      expect(formatIndianMoney(55555555555555555555.0), '5,55,55,55,55,55,55,55,57,376.00');
+      expect(formatIndianMoney(1e21), '1e+21');
+    });
+  });
 }

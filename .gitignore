@@ -12,6 +12,7 @@ migrate_working_dir/
 
 # Supabase Edge Function secrets (real values, never commit)
 /scripts/secrets.env
+/scripts/fcm_service_account.json
 
 # IntelliJ related
 *.iml

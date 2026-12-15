@@ -1569,7 +1569,16 @@ class SupabaseService {
   /// advance_collection.refund_amount -- balanceamount is generated from that,
   /// so the remaining balance follows on its own.
   ///
-  /// Returns the voucher: {rf_id, doc_no, advno, refunded, balance_left}.
+  /// Since 2026-12-14 (school_advance_refund_lines.sql) the header may carry
+  /// `lines: [{advd_id, amount, adjust, reason}]` -- the term / fee type lines
+  /// of the advance to give back (amount) or keep (adjust: e.g. a cancellation
+  /// charge, no cash goes out); each is saved with its term and fee type and
+  /// the next-year fee it paid is owed again by both. Without lines (or on an
+  /// older database, which ignores them) `amount` comes off the advance as
+  /// before.
+  ///
+  /// Returns the voucher: {rf_id, doc_no, advno, refunded, adjusted,
+  /// balance_left}.
   static Future<Map<String, dynamic>> refundAdvance({
     required String token,
     required Map<String, dynamic> header,
@@ -1579,6 +1588,30 @@ class SupabaseService {
       'p_header': header,
     });
     return res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+  }
+
+  /// The term / fee type lines of an advance receipt with what is still left
+  /// on each to give back: [{advd_id, sad_id, term, feetype, amount, refunded,
+  /// used, left}]. A receipt saved without lines comes back as one line with
+  /// no advd_id. Null on a database without advance_refund_lines (before
+  /// school_advance_refund_lines.sql) -- the caller then shows the advance as
+  /// one line, as before.
+  static Future<List<Map<String, dynamic>>?> advanceRefundLines({
+    required String token,
+    required int advId,
+  }) async {
+    try {
+      final res = await client.rpc('advance_refund_lines', params: {
+        'p_token': token,
+        'p_adv_id': advId,
+      });
+      return [
+        for (final r in (res as List? ?? const [])) Map<String, dynamic>.from(r as Map),
+      ];
+    } on PostgrestException catch (e) {
+      if (_missingRpc(e)) return null;
+      rethrow;
+    }
   }
 
   /// Void a fee receipt.

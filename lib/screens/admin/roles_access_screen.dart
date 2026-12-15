@@ -239,6 +239,27 @@ class _MenuAccessTabState extends State<_MenuAccessTab> {
     for (final i in kAssignableNavItems.where((i) => !_disabled.contains(i.label))) {
       sections.putIfAbsent(i.section, () => []).add(i);
     }
+    // In the sidebar's order, under its headings (kMenuGroups) -- user,
+    // 2026-12-12: "menu access screen also group like left menu bar". Ties
+    // (sections under no heading) keep their first-seen order.
+    final firstSeen = {for (final (n, k) in sections.keys.indexed) k: n};
+    final order = sections.keys.toList()
+      ..sort((a, b) {
+        final c = menuSectionRank(a).compareTo(menuSectionRank(b));
+        return c != 0 ? c : firstSeen[a]!.compareTo(firstSeen[b]!);
+      });
+    // The heading over section [n] when it starts a titled group.
+    String? headingOf(int n) {
+      final g = menuGroupOf(order[n]);
+      if (n > 0 && menuGroupOf(order[n - 1]) == g) return null;
+      final title = g < kMenuGroups.length ? kMenuGroups[g].$1 : '';
+      return title.isEmpty ? null : title;
+    }
+    // A group's menus: (granted, total) over its sections.
+    (int, int) groupCount(int g) {
+      final items = [for (final k in order) if (menuGroupOf(k) == g) ...sections[k]!];
+      return (items.where((i) => _selected.contains(i.label)).length, items.length);
+    }
 
     return Container(
       decoration: AppUI.card(),
@@ -303,23 +324,27 @@ class _MenuAccessTabState extends State<_MenuAccessTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final entry in sections.entries)
+                  for (final (n, key) in order.indexed) ...[
+                    if (headingOf(n) case final title?)
+                      _groupHeading(title, groupCount(menuGroupOf(key)), first: n == 0),
                     // The Dashboard menu and the cards / panels it shows are
                     // one decision, so they share one card (user, 2026-11-13).
-                    if (entry.value.any((i) => i.label == 'Dashboard'))
-                      _dashboardCard(entry.value)
+                    if (sections[key]!.any((i) => i.label == 'Dashboard'))
+                      _dashboardCard(sections[key]!)
                     else
                       _accessCard(
-                        name: entry.key,
-                        icon: kSectionMeta[entry.key]?[0] ?? 'element-3',
-                        tint: _sectionTint(entry.key),
-                        granted: entry.value
+                        // the sidebar's name for it ("Transfer Certificate", not "TC")
+                        name: (kSectionMeta[key]?[1] ?? key).toUpperCase(),
+                        icon: kSectionMeta[key]?[0] ?? 'element-3',
+                        tint: _sectionTint(key),
+                        granted: sections[key]!
                             .where((i) => _selected.contains(i.label))
                             .length,
-                        total: entry.value.length,
-                        toggle: _sectionToggle(entry.value),
-                        children: [for (final i in entry.value) _menuChip(i)],
+                        total: sections[key]!.length,
+                        toggle: _sectionToggle(sections[key]!),
+                        children: _sectionChips(key, sections[key]!),
                       ),
+                  ],
                 ],
               ),
             ),
@@ -377,12 +402,17 @@ class _MenuAccessTabState extends State<_MenuAccessTab> {
         'ATTENDANCE' => AppColors.success,
         'TC' => AppColors.demand,
         'FEES' => AppColors.warning,
-        'REPORTS' => AppColors.demand,
         'BANKING' => AppColors.today,
         'SETUP' => AppColors.primaryDark,
         'GENERAL' => AppColors.info,
         _ => AppColors.primary,
       };
+
+  /// A heading over related sections, as in the sidebar (kMenuGroups), with
+  /// how many of the group's menus this role has (shared: AppUI.menuGroupHeading).
+  Widget _groupHeading(String title, (int, int) count, {bool first = false}) =>
+      AppUI.menuGroupHeading(title,
+          on: count.$1, total: count.$2, first: first, key: ValueKey('access-heading-$title'));
 
   /// One section of grants: its own card, its own colour, and a count of what
   /// is granted out of what exists. The count is the thing an administrator
@@ -425,6 +455,65 @@ class _MenuAccessTabState extends State<_MenuAccessTab> {
           padding: EdgeInsets.all(16.w),
           child: Wrap(spacing: 8.w, runSpacing: 8.h, children: children),
         ),
+      ]),
+    );
+  }
+
+  /// A module's menus as in the sidebar (user, 2026-12-14: "also update menu
+  /// access", after Module Control): its own menus first, then each group
+  /// (its Reports) under a row of its own -- the group's icon, how many of it
+  /// this role has, and one Select All / Clear for just the group -- with the
+  /// kinds captioned on Fees (COLLECTION, STUDENT-WISE ...). Display only:
+  /// every chip still grants its own label.
+  List<Widget> _sectionChips(String section, List<AppNavItem> items) {
+    final groups = <String, List<AppNavItem>>{};
+    for (final i in items) {
+      if (i.group case final g?) groups.putIfAbsent(g, () => []).add(i);
+    }
+    return [
+      for (final i in items)
+        if (i.group == null) _menuChip(i),
+      for (final MapEntry(key: g, value: members) in groups.entries)
+        SizedBox(
+          key: ValueKey('access-group-$section/$g'),
+          width: double.infinity,
+          child: _menuGroup(section, g, members),
+        ),
+    ];
+  }
+
+  /// One group inside a module's card (its Reports): a divider, the group's
+  /// row, then its menus -- under a caption per kind when they have one.
+  Widget _menuGroup(String section, String group, List<AppNavItem> members) {
+    final granted = members.where((i) => _selected.contains(i.label)).length;
+    final all = granted == members.length;
+    return Container(
+      margin: EdgeInsets.only(top: 4.h),
+      padding: EdgeInsets.only(top: 12.h),
+      decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.divider))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          AppIcon(kNavGroupIcons[group] ?? 'folder', size: 15.sp, color: AppColors.primary),
+          SizedBox(width: 8.w),
+          Text(group.toUpperCase(), style: AppUI.caps.copyWith(color: AppColors.textPrimary)),
+          SizedBox(width: 9.w),
+          AppUI.chip('$granted/${members.length}',
+              all ? AppStatus.success : (granted == 0 ? AppStatus.neutral : AppStatus.info)),
+          const Spacer(),
+          _sectionToggle(members),
+        ]),
+        SizedBox(height: 10.h),
+        Wrap(spacing: 8.w, runSpacing: 8.h, children: [
+          for (final (n, i) in members.indexed) ...[
+            if (i.subGroup case final cap? when n == 0 || members[n - 1].subGroup != cap)
+              SizedBox(
+                key: ValueKey('access-caption-$section/$cap'),
+                width: double.infinity,
+                child: AppUI.menuCaption(cap, top: n == 0 ? 0 : 8, bottom: 0),
+              ),
+            _menuChip(i),
+          ],
+        ]),
       ]),
     );
   }

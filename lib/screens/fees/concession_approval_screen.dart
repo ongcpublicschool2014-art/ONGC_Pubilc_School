@@ -9,6 +9,7 @@ import '../../utils/friendly_error.dart';
 import '../../utils/school_terms.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
+import '../../utils/dispose_later.dart';
 
 /// Fees -> Concession Approval (user, 2026-11-14: "now i want a screen for
 /// concession approval").
@@ -163,7 +164,7 @@ class _ConcessionApprovalScreenState extends State<ConcessionApprovalScreen> {
       ),
     );
     final why = reason.text.trim();
-    reason.dispose();
+    disposeAfterPopup(reason);
     if (ok != true) return;
     if (why.isEmpty) return _snack('Enter the reason for rejecting it.', AppColors.warning);
     setState(() => _busy = true);

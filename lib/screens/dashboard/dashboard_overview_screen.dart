@@ -6,6 +6,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/dashboard_tiles.dart';
 import '../../utils/auth_provider.dart';
 import '../../services/supabase_service.dart';
+import '../../services/tc_service.dart';
 import '../../widgets/app_icon.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/empty_state.dart';
@@ -54,6 +55,13 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
   String? _error;
 
   int _students = 0;
+
+  /// Students whose TC is approved but not printed yet (stu_id -> stuclass).
+  /// They are still active -- they leave when the TC is printed -- but the
+  /// Total Students card no longer counts them (user, 2026-12-14: "on
+  /// dashboard count for tc students just get approved enough no need to
+  /// wait for print").
+  Map<int, String> _tcApproved = const {};
 
   /// Active students per class type, keyed PROMOTIONAL / TERMINAL / COMPLETED.
   ///
@@ -111,15 +119,18 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
       final core = await Future.wait<dynamic>([
         SupabaseService.getFeeTotals(_insId),
         SupabaseService.getStudentCount(_insId),
+        _loadTcApproved(),
       ]);
       final totals = core[0] as Map<String, double>;
+      final tcApproved = core[2] as Map<int, String>;
       if (!mounted) return;
       setState(() {
         _demand = totals['totalDemand'] ?? 0;
         _collected = totals['totalPaid'] ?? 0;
         _pending = totals['totalPending'] ?? 0;
         _fine = totals['totalFine'] ?? 0;
-        _students = core[1] as int;
+        _tcApproved = tcApproved;
+        _students = math.max(0, (core[1] as int) - tcApproved.length);
         _loading = false;
       });
     } catch (e) {
@@ -432,6 +443,9 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
   Future<Map<String, double>> _fetchAdvanceAdjustmentsByDay(
       DateTime from, DateTime to) async {
     final byDay = <String, double>{};
+    // A school has no advadjustment (removed 2026-12-14): its advance is for
+    // next year's fees and is never spent on this year's.
+    if (SupabaseService.isSchoolLayout) return byDay;
     try {
       final rows = await SupabaseService.fetchAll(() => SupabaseService
           .fromSchema('advadjustment')
@@ -1424,12 +1438,28 @@ class _DashboardOverviewScreenState extends State<DashboardOverviewScreen> {
             .eq('activestatus', 1)
             .eq('preadmission', 0)
             .inFilter('stuclass', e.value);
+        // ...less those whose TC is approved (see [_tcApproved]).
+        final inType = e.value.map((x) => x.trim()).toSet();
+        final approved = _tcApproved.values.where(inType.contains).length;
+        out[e.key] = math.max(0, out[e.key]! - approved);
       }
       return out;
     } catch (e) {
       // No classtype column on this database yet. Not an error worth showing:
       // the card falls back to its plain subtitle.
       debugPrint('class-type split unavailable: $e');
+      return const {};
+    }
+  }
+
+  /// Students with an approved, not yet printed TC (see [_tcApproved]). Empty
+  /// when the TC module is not on this database or the list cannot be read:
+  /// the card then counts as before.
+  Future<Map<int, String>> _loadTcApproved() async {
+    try {
+      return TcService.approvedStillOnRolls(await TcService.list());
+    } catch (e) {
+      debugPrint('approved TC lookup unavailable: $e');
       return const {};
     }
   }

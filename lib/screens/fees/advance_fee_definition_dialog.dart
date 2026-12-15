@@ -12,6 +12,7 @@ import '../../utils/school_terms.dart';
 import '../../widgets/app_ui.dart';
 import '../../widgets/student_avatar.dart';
 import '../../widgets/app_dropdown_field.dart';
+import '../../utils/dispose_later.dart';
 
 /// Advance Fee Definition for ONE student -- the advance counterpart of Fee
 /// Collection's Student Fee Definition. Two sets, as there:
@@ -285,7 +286,7 @@ class _AdvanceFeeDefinitionDialogState extends State<AdvanceFeeDefinitionDialog>
       ),
     );
     final value = double.tryParse(amt.text.trim()) ?? 0;
-    amt.dispose();
+    disposeAfterPopup(amt);
     if (ok != true || term == null || fee == null) return;
     if (_rows.any((r) => r.term == term && r.feeType == fee)) {
       setState(() => _error = '$fee is already listed for $term -- edit that line instead.');

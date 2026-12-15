@@ -727,7 +727,7 @@ class _PendingFeeReportScreenState extends State<PendingFeeReportScreen> {
         icon: 'wallet-money',
       );
     }
-    const wSno = 70.0, wSec = 100.0, wAdm = 120.0, wName = 220.0, wRem = 120.0;
+    const wSno = 70.0, wSec = 100.0, wAdm = 120.0, wName = 220.0, wRem = 160.0; // fits the CONCESSION chip whole (user, 2026-12-15)
     String fmt(double v, bool zero) => _zero(v) && !zero ? '' : formatIndianNumber(v);
     final strongMoney = AppUI.money.copyWith(fontWeight: FontWeight.w800);
     // The amount columns are never narrower than the widest total (the grand

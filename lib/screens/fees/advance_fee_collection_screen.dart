@@ -32,6 +32,7 @@ import '../../services/online_payment_service.dart';
 import '../../utils/payment_gateways.dart';
 import '../../widgets/online_collect.dart';
 import '../../utils/save_path.dart';
+import '../../utils/dispose_later.dart';
 
 /// Advance Fee Collection (school) -- next academic year's fees, collected now.
 ///
@@ -884,7 +885,7 @@ class _AdvanceFeeCollectionScreenState extends State<AdvanceFeeCollectionScreen>
       ),
     );
     final reason = reasonCtrl.text.trim();
-    reasonCtrl.dispose();
+    disposeAfterPopup(reasonCtrl);
     if (ok != true) return;
     if (reason.isEmpty) return _snack('Enter a reason to cancel the receipt.', AppColors.warning);
     if (!mounted) return;

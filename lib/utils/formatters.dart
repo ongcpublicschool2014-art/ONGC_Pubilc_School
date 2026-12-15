@@ -24,32 +24,34 @@ String formatIndianNumber(num value) {
   final dot = str.indexOf('.');
   final intPart = dot >= 0 ? str.substring(0, dot) : str;
   final decPart = dot >= 0 ? str.substring(dot) : '';
+  return '${negative ? '-' : ''}${_groupIndian(intPart)}$decPart';
+}
 
-  String grouped;
-  if (intPart.length <= 3) {
-    grouped = intPart;
-  } else {
-    final last3 = intPart.substring(intPart.length - 3);
-    var rest = intPart.substring(0, intPart.length - 3);
-    final buf = StringBuffer();
-    while (rest.length > 2) {
-      buf.write(',');
-      buf.write(rest.substring(rest.length - 2));
-      rest = rest.substring(0, rest.length - 2);
-    }
-    grouped = '$rest${buf.toString().split('').reversed.join().split(',').reversed.where((s) => s.isNotEmpty).map((s) => ',$s').join()},$last3';
-    // The above is convoluted — rebuild simply:
-    final pieces = <String>[last3];
-    var r = intPart.substring(0, intPart.length - 3);
-    while (r.length > 2) {
-      pieces.add(r.substring(r.length - 2));
-      r = r.substring(0, r.length - 2);
-    }
-    if (r.isNotEmpty) pieces.add(r);
-    grouped = pieces.reversed.join(',');
+/// An amount with the Indian grouping and always two decimals
+/// (`4,000.00`, `1,00,000.00`, `-12.50`). The digits are grouped as text, so
+/// no amount is too large to show: an `int.parse` of the whole-rupee part
+/// threw on a mistyped 55555555555555555555 and the screen went red.
+String formatIndianMoney(num value) {
+  var s = value.toStringAsFixed(2);
+  var negative = s.startsWith('-');
+  if (negative) s = s.substring(1);
+  final dot = s.indexOf('.');
+  if (dot < 0) return '${negative ? '-' : ''}$s'; // 1e21 and up: Dart's exponent form
+  if (negative && s == '0.00') negative = false; // -0.001 reads 0.00
+  return '${negative ? '-' : ''}${_groupIndian(s.substring(0, dot))}${s.substring(dot)}';
+}
+
+/// `1234567` -> `12,34,567`: the last three digits, then pairs.
+String _groupIndian(String digits) {
+  if (digits.length <= 3) return digits;
+  final pieces = <String>[digits.substring(digits.length - 3)];
+  var r = digits.substring(0, digits.length - 3);
+  while (r.length > 2) {
+    pieces.add(r.substring(r.length - 2));
+    r = r.substring(0, r.length - 2);
   }
-
-  return '${negative ? '-' : ''}$grouped$decPart';
+  if (r.isNotEmpty) pieces.add(r);
+  return pieces.reversed.join(',');
 }
 
 bool _hasDecimals(num v) {

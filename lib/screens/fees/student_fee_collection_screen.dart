@@ -1587,7 +1587,10 @@ class _StudentFeeCollectionScreenState
         }
       } catch (_) {}
       try {
-        for (final r in List<Map<String, dynamic>>.from((await adjustedFuture) as List)) {
+        // School: advadjustment was removed (2026-12-14). The builder only
+        // sends its request when awaited, so nothing is asked for here.
+        final adjustedRows = isSchool ? const [] : (await adjustedFuture) as List;
+        for (final r in List<Map<String, dynamic>>.from(adjustedRows)) {
           final id = r['dem_id']?.toString();
           if (id == null || id.isEmpty) continue;
           final advId = (r['adv_id'] as num?)?.toInt();
@@ -2965,7 +2968,12 @@ class _StudentFeeCollectionScreenState
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Admission Advance: ₹${formatIndianNumber(avail)}',
+                  // School: an advance is next year's fees, paid early
+                  // (Advance Fee Collection). It is never used on this year's
+                  // fees (user, 2026-12-14).
+                  isSchool
+                      ? 'Advance Fee (Next Year): ₹${formatIndianNumber(avail)}'
+                      : 'Admission Advance: ₹${formatIndianNumber(avail)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2975,9 +2983,14 @@ class _StudentFeeCollectionScreenState
                 ),
                 SizedBox(height: 2.h),
                 Text(
-                  '${nos.isEmpty ? '' : '$nos · '}Reduces the fee rather than '
-                  'paying it, so it cannot be adjusted here. Apply it in '
-                  'Fees → Advance Reconcile.',
+                  isSchool
+                      ? '${nos.isEmpty ? '' : '$nos · '}Paid for next year\'s '
+                          'fees, so it cannot be used on this year\'s fees. '
+                          'After Year End, reconcile it in Fees → Advance '
+                          'Reconcile.'
+                      : '${nos.isEmpty ? '' : '$nos · '}Reduces the fee rather than '
+                          'paying it, so it cannot be adjusted here. Apply it in '
+                          'Fees → Advance Reconcile.',
                   style: TextStyle(fontSize: 11.5.sp, color: AppColors.sidebarText),
                 ),
               ]),
@@ -4649,29 +4662,32 @@ class _StudentFeeCollectionScreenState
     // from screen state, so reprinting it later shows the same thing.
     double advAdjusted = 0;
     var advNo = '';
-    try {
-      final adj = await SupabaseService.fromSchema('advadjustment')
-          .select('adjustamount, adv_id')
-          .eq('ins_id', insId)
-          .eq('pay_id', payId)
-          .eq('activestatus', 1);
-      final advIds = <int>{};
-      for (final r in List<Map<String, dynamic>>.from(adj as List)) {
-        advAdjusted += (r['adjustamount'] as num?)?.toDouble() ?? 0;
-        final id = (r['adv_id'] as num?)?.toInt();
-        if (id != null) advIds.add(id);
+    // Not on a school: advadjustment was removed there (2026-12-14).
+    if (!isSchool) {
+      try {
+        final adj = await SupabaseService.fromSchema('advadjustment')
+            .select('adjustamount, adv_id')
+            .eq('ins_id', insId)
+            .eq('pay_id', payId)
+            .eq('activestatus', 1);
+        final advIds = <int>{};
+        for (final r in List<Map<String, dynamic>>.from(adj as List)) {
+          advAdjusted += (r['adjustamount'] as num?)?.toDouble() ?? 0;
+          final id = (r['adv_id'] as num?)?.toInt();
+          if (id != null) advIds.add(id);
+        }
+        if (advIds.isNotEmpty) {
+          final hdr = await SupabaseService.fromSchema('advance_collection')
+              .select('advno')
+              .inFilter('adv_id', advIds.toList());
+          advNo = List<Map<String, dynamic>>.from(hdr as List)
+              .map((e) => e['advno']?.toString() ?? '')
+              .where((e) => e.isNotEmpty)
+              .join(', ');
+        }
+      } catch (_) {
+        // No advadjustment table yet — an ordinary receipt prints unchanged.
       }
-      if (advIds.isNotEmpty) {
-        final hdr = await SupabaseService.fromSchema('advance_collection')
-            .select('advno')
-            .inFilter('adv_id', advIds.toList());
-        advNo = List<Map<String, dynamic>>.from(hdr as List)
-            .map((e) => e['advno']?.toString() ?? '')
-            .where((e) => e.isNotEmpty)
-            .join(', ');
-      }
-    } catch (_) {
-      // No advadjustment table yet — an ordinary receipt prints unchanged.
     }
 
     final receiptFg =
